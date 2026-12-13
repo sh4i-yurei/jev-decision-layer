@@ -1,0 +1,57 @@
+# Architecture
+
+How the pieces of this repository fit together, and what each one must not do. When a change
+doesn't fit this, change this file first, on purpose, in the same commit.
+
+Most of the pieces below are designed but not yet built. They arrive in five builds: the package
+skeleton and questions module first, then the decisions log, the server's core, waiting and the
+cap on requests in flight, and last the measurement harness. A row describes the piece as it will
+be. When a build changes how the pieces fit, it changes this file.
+
+## The shape
+
+Every typed decision-model check reaches TypeSafe's Jev model through one server. The server
+speaks TypeSafe's own `POST /v1/systemone`, so a tool only needs its endpoint setting pointed at it.
+Each caller sends its own token, and the server swaps that token for the real TypeSafe key, which
+only the server holds. Before a request leaves, the server checks that it names the pinned model and
+that its questions follow the question rules. It also replaces any secret in the request's text.
+It then forwards the request, waiting through rate limits and outages instead of giving up, and
+checks the reply before trusting it. Every request and its outcome is written to a PostgreSQL
+decisions log before the answer goes back. A measurement harness reads that log, and nothing else,
+to show how well each question performs.
+
+The server runs as one container on a single host, so one process holds the cap on requests in
+flight and one counter holds the daily spend. A CI job that needs it starts its own copy as a step,
+with its own log.
+
+## The pieces
+
+| Piece | Responsibility | Interface | Fails how | Must not |
+|---|---|---|---|---|
+| `pin.py` | Name the one model version every request uses | A single constant | — | Be duplicated: no other file names a model version |
+| `questions.py` | Hold every question this package asks, and refuse a question that breaks the rules | Typed Noul and Choice definitions with wording, criteria, options and cutoffs; a version hash of each set; a rule check the server also applies to incoming requests | Raises on a Score question and on a Choice with no "other" or "unknown" option | Send anything, or read the decisions log |
+| Decisions log | Record every request and its outcome, hold the daily spend counter, and reuse an earlier answer to the same question | PostgreSQL schema and migrations; a write that returns only after the record is stored; a lookup by request hash | A failed write raises, so no answer exists without its record | Store a secret value or a caller's token; delete a record (only the purge clears old bodies) |
+| Secret scan | Replace every secret in a request's text before it is sent | One Betterleaks run per request over all its decoded strings | Refuses the request when the scan fails, the text isn't UTF-8, or a path under `50_Personal` is named | Pass text on when the scan didn't exit cleanly; record a matched value |
+| Upstream | Forward a checked request to TypeSafe, retrying where retrying can help | One HTTP call per attempt, uncompressed, with the real key | Waits through 429, 503, 529, timeouts and lost connections; gives 408 and other 5xx five attempts; any other status is an error | Retry anywhere but here; fall back to any other model; hold a slot in the cap while waiting |
+| Reply check | Decide whether a reply can be trusted | Takes the request and the reply, returns the answers or an error | Any mismatch in model, answers, option names, probabilities or token counts is an error | Turn a bad reply into an answer |
+| Cap | Limit requests in flight across every caller | A counter held by the one server process | A request waits for a free slot | Count a waiting request as in flight |
+| Server | Take a caller's request, run it through the pieces above, and return the answer | `POST /v1/systemone`, a health endpoint, caller tokens | Its own errors use statuses no client retries: 422 refused, 410 model retired, 402 spend cap, 415 unknown encoding, 504 waited past the caller's deadline | Serve a request without a valid caller token, a `Host` other than its own name, or with an `Origin` header |
+| Commands | Start the server, run migrations, run the 90-day purge | Command-line entry points in the image | Exit non-zero on failure | Run migrations or the purge from inside the server |
+| Measurement harness | Report each question's accuracy, calibration error, hand-off rate and cost | Reads the decisions log through its read-only login | — | Read anything but the decisions log; write to it |
+| `Dockerfile`, `.github/workflows/` | Build the image and run the shared Python checks | The private image on GitHub's container registry, pinned by digest where it runs | A failed check blocks the merge | Hold a secret; call the live API |
+
+## Rules every piece follows
+
+- **The model is named in `pin.py` alone.** A request naming any other model is refused before it
+  is sent, and a reply naming any other model is an error.
+- **An error is never an answer.** A failed call, a refused request or an untrusted reply goes back
+  as an error with its own status. Nothing falls back to another model, and nothing turns a failure
+  into "no".
+- **No answer leaves without its record.** The decisions log write comes before the reply.
+- **Secrets stay out of the repository and the log.** The TypeSafe key and the database passwords
+  reach the server through its environment at start. The log keeps only the hash of each caller's
+  token, and records that a secret was replaced, never its value.
+- **Tests never call the live API.** They use recorded responses and local stand-ins. A live call
+  is a separate, approved step.
+- **Mutation testing runs locally.** The shared CI skips it in a private repository, so each build
+  records `mutmut results` in its proof.
