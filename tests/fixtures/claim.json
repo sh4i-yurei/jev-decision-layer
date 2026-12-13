@@ -1,0 +1,12 @@
+{
+  "support": {
+    "type": "choice",
+    "instructions": "How does `passage` relate to `claim`?",
+    "criteria": {
+      "supports": "The passage states what the claim says.",
+      "contradicts": "The passage says something that conflicts with the claim.",
+      "does_not_address": "The passage is about other things and does not address the claim.",
+      "unclear_or_unknown": "It is unclear whether the passage supports the claim."
+    }
+  }
+}
