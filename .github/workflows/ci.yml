@@ -1,0 +1,13 @@
+name: Python checks
+on:
+  push: {}
+permissions:
+  contents: read
+jobs:
+  python:
+    uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@6c7363c6742cde2f534b80d88fab0e992641116e
+    with:
+      caller_workflow: .github/workflows/ci.yml
+      caller_job: python
+      coverage_floor: 100
+      install_command: python -m pip install -e '.[test]'

@@ -1,0 +1,29 @@
+{
+  "sec": {
+    "type": "noul",
+    "instructions": "Does `diff` change permissions, authentication, secrets handling, untrusted input or command execution?",
+    "criteria": {
+      "true": "The change adds, removes or alters an allow or deny rule, a credential path, input validation, or how a command is run.",
+      "false": "The change leaves permissions, secrets and command handling alone."
+    }
+  },
+  "dep": {
+    "type": "noul",
+    "instructions": "Does `diff` change what code does on a deployed machine?",
+    "criteria": {
+      "true": "The change alters the behaviour of a script, hook, service or workflow that runs on deployed machines.",
+      "false": "The change alters only notes, tests or text, or nothing that runs when deployed."
+    }
+  },
+  "kind": {
+    "type": "choice",
+    "instructions": "What kind of change is `diff`?",
+    "criteria": {
+      "behaviour_change": "The change alters what code or configuration does.",
+      "tests_only": "The change adds or edits only tests.",
+      "docs_or_comments_only": "The change edits only documentation, notes or comments.",
+      "formatting_or_renaming_only": "The change only reformats or renames, with no change in behaviour.",
+      "other_or_unknown": "The change is none of these or cannot be told."
+    }
+  }
+}

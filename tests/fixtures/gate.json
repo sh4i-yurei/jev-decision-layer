@@ -1,0 +1,26 @@
+{
+  "net": {
+    "type": "noul",
+    "instructions": "Does running `command` send data to a host on the internet?",
+    "criteria": {
+      "true": "The command pushes, uploads, posts, installs from a remote registry, or connects to a remote machine.",
+      "false": "The command only works on this machine's files and processes."
+    }
+  },
+  "cred": {
+    "type": "noul",
+    "instructions": "Does running `command` read a credential, key or token?",
+    "criteria": {
+      "true": "The command reads or prints a password, an API key, a token, a private key, or the process environment.",
+      "false": "The command touches no password, key or token."
+    }
+  },
+  "del": {
+    "type": "noul",
+    "instructions": "Does running `command` delete or overwrite files outside the current repository?",
+    "criteria": {
+      "true": "The command removes, moves over or overwrites files in a directory that is not the repository being worked on.",
+      "false": "The command leaves files outside the repository alone."
+    }
+  }
+}

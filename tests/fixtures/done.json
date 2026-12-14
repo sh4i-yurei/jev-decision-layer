@@ -1,0 +1,21 @@
+{
+  "evidence": {
+    "type": "choice",
+    "instructions": "What does `proof_text` show about `done_when_line`?",
+    "criteria": {
+      "output_shows_result": "The proof text includes the actual output or result of running what the line describes.",
+      "run_named_output_not_shown": "The proof text names a run or a check for this line but does not show its output.",
+      "only_statement_of_done": "The proof text only states that the item is done or passes, with no run or output.",
+      "nothing_about_this_line": "The proof text is about something else and says nothing about this line.",
+      "unknown": "The proof text is too unclear to tell."
+    }
+  },
+  "same_command": {
+    "type": "noul",
+    "instructions": "Does the output in `proof_text` come from the same command that `done_when_line` names?",
+    "criteria": {
+      "true": "The proof text shows output of the command or test the line names.",
+      "false": "The proof text shows no output, or output of a different command."
+    }
+  }
+}

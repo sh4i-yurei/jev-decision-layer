@@ -1,0 +1,64 @@
+- mutant: jev_decision_layer.questions.xǁQuestionRuleErrorǁ__init____mutmut_6
+  reason: For a set-level error the rule requires the reason and sentence but does not specify a prefix when question is None.
+- mutant: jev_decision_layer.questions.xǁQuestionRuleErrorǁ__init____mutmut_8
+  reason: For a set-level error the rule requires the reason and sentence but does not specify a prefix when question is None.
+- mutant: jev_decision_layer.questions.x__text__mutmut_15
+  reason: Python treats lowercase utf-8 and uppercase UTF-8 as the same codec, so validation is unchanged.
+- mutant: jev_decision_layer.questions.xǁNoulǁread__mutmut_8
+  reason: The contract specifies a ValueError for an invalid probability but does not specify its message.
+- mutant: jev_decision_layer.questions.xǁNoulǁread__mutmut_9
+  reason: The contract specifies a ValueError for an invalid probability but does not specify its message.
+- mutant: jev_decision_layer.questions.xǁNoulǁread__mutmut_10
+  reason: The contract specifies a ValueError for an invalid probability but does not specify its message.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_5
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_7
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_19
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_21
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_33
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_35
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_49
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_51
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_63
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_65
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_70
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_92
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_94
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x__parse_question__mutmut_97
+  reason: The parser is private. check_questions uses the outer question name for its Refusal, and from_wire rejects failures before parsing again, so this internal name argument cannot change a public result.
+- mutant: jev_decision_layer.questions.x_check_questions__mutmut_23
+  reason: JSON object keys are strings. For every json.loads input, changing the private name flag leaves blank and surrogate validation unchanged.
+- mutant: jev_decision_layer.questions.x_check_questions__mutmut_25
+  reason: JSON object keys are strings. For every json.loads input, changing the private name flag leaves blank and surrogate validation unchanged.
+- mutant: jev_decision_layer.questions.x_check_questions__mutmut_26
+  reason: JSON object keys are strings. For every json.loads input, changing the private name flag leaves blank and surrogate validation unchanged.
+- mutant: jev_decision_layer.questions.x_check_questions__mutmut_27
+  reason: The parser's internal name is not exposed by check_questions, which uses the outer mapping key for the Refusal.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_2
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_3
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_4
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_22
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_23
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_24
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁ__init____mutmut_25
+  reason: The contract specifies TypeError for this input and does not specify the exception message.
+- mutant: jev_decision_layer.questions.xǁQuestionSetǁfrom_wire__mutmut_10
+  reason: from_wire rejects invalid questions through check_questions before this parser call; valid questions do not use the parser's internal error name.
