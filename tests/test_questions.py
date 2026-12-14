@@ -184,6 +184,10 @@ def test_invalid_cutoffs(kwargs):
 def test_zero_cutoffs_are_float_and_equal():
     first, second = Noul(no_at=0), Noul(no_at=0.0)
     assert first == second
+    assert type(first.no_at) is float
+    both_ints = Noul(yes_at=1, no_at=0)
+    assert type(both_ints.yes_at) is float
+    assert type(both_ints.no_at) is float
     assert QuestionSet({"a": first, "b": second}).cutoffs == {
         "a": (0.7, 0.0),
         "b": (0.7, 0.0),
@@ -225,6 +229,9 @@ def test_choice_pair_sequence_and_malformed_direct_inputs():
         with pytest.raises(QuestionRuleError) as exc:
             Choice(options)
         reason(exc, "malformed")
+    with pytest.raises(QuestionRuleError) as exc:
+        Choice({None: None, "other": None})
+    reason(exc, "empty_text")
 
 
 def test_blank_text_and_bad_set_values():
@@ -254,6 +261,9 @@ def test_blank_text_and_bad_set_values():
         QuestionSet({"q": {}})
     with pytest.raises(TypeError):
         QuestionSet([("q", Noul())])
+    with pytest.raises(QuestionRuleError) as exc:
+        QuestionSet({None: Noul()})
+    reason(exc, "empty_text")
 
 
 def test_immutability_and_hashability():
@@ -431,6 +441,15 @@ def test_direct_set_cutoffs_apply_to_nouls():
     with pytest.raises(QuestionRuleError) as exc:
         QuestionSet({"q": Noul()}, {"missing": (0.8, 0.2)})
     reason(exc, "bad_cutoffs", "missing")
+    with pytest.raises(QuestionRuleError) as exc:
+        QuestionSet({"q": Noul()}, {"q": (0.2, 0.8)})
+    reason(exc, "bad_cutoffs", "q")
+
+
+def test_false_is_not_a_valid_no_cutoff():
+    with pytest.raises(QuestionRuleError) as exc:
+        Noul(no_at=False)
+    reason(exc, "bad_cutoffs")
 
 
 def test_rule_table_error_text_and_precedence():
@@ -445,8 +464,8 @@ def test_rule_table_error_text_and_precedence():
         "bad_cutoffs": "Cutoffs apply only to a noul in the set and must be two numbers with 0 <= no_at < yes_at <= 1.",
     }
     with pytest.raises(QuestionRuleError) as exc:
-        QuestionSet.from_wire({"q": {"type": "score"}})
-    for part in ("q", "type_not_allowed", RULES["type_not_allowed"]):
+        QuestionSet.from_wire({"billing_category_42": {"type": "score"}})
+    for part in ("billing_category_42", "type_not_allowed", RULES["type_not_allowed"]):
         assert part in str(exc.value)
     surrogate = json.loads('"\\ud800"')
     cases = [
