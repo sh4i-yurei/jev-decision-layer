@@ -412,6 +412,7 @@ def test_from_wire_rejects_bad_cutoff_shapes(cutoffs):
     with pytest.raises(QuestionRuleError) as exc:
         QuestionSet.from_wire(fixture("gate"), cutoffs)
     assert exc.value.reason == "bad_cutoffs"
+    assert exc.value.question == ("net" if isinstance(cutoffs, dict) else None)
 
 
 def test_from_wire_cutoffs_and_unknown_names():
