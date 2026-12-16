@@ -36,7 +36,7 @@ with its own log.
 | Reply check | Decide whether a reply can be trusted | Takes the request and the reply, returns the answers or an error | Any mismatch in model, answers, option names, probabilities or token counts is an error | Turn a bad reply into an answer |
 | Cap | Limit requests in flight across every caller | A counter held by the one server process | A request waits for a free slot | Count a waiting request as in flight |
 | Server | Take a caller's request, run it through the pieces above, and return the answer | `POST /v1/systemone`, a health endpoint, caller tokens | Its own errors use statuses no client retries: 422 refused, 410 model retired, 402 spend cap, 415 unknown encoding, 504 waited past the caller's deadline | Serve a request without a valid caller token, a `Host` other than its own name, or with an `Origin` header |
-| Commands | Start the server, run migrations, run the 90-day purge | Command-line entry points in the image | Exit non-zero on failure | Run migrations or the purge from inside the server |
+| Commands | Start the server, run migrations, run the 90-day purge | `jev migrate`, `jev check-schema` and `jev purge` in the image; connection only from libpq's environment | Exit 2 for usage, 3 for database errors, 4 for schema mismatch and 1 for bugs | Run migrations or the purge from inside the server; take a password on the command line; write labels |
 | Measurement harness | Report each question's accuracy, calibration error, hand-off rate and cost | Reads the decisions log through its read-only login | — | Read anything but the decisions log; write to it |
 | `Dockerfile`, `.github/workflows/` | Build the image and run the shared Python checks | The private image on GitHub's container registry, pinned by digest where it runs | A failed check blocks the merge | Hold a secret; call the live API |
 
@@ -59,5 +59,4 @@ with its own log.
   token, and records that a secret was replaced, never its value.
 - **Tests never call the live API.** They use recorded responses and local stand-ins. A live call
   is a separate, approved step.
-- **Mutation testing runs locally.** The shared CI skips it in a private repository, so each build
-  records `mutmut results` in its proof.
+- **Mutation testing runs in CI.** The repository is public, and CI checks mutation on each push.

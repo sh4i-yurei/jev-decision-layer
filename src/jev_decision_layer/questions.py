@@ -116,11 +116,16 @@ class Choice:
             except TypeError as exc:
                 raise QuestionRuleError("malformed") from exc
         pairs = []
+        names = set()
         for pair in source:
             if not isinstance(pair, (tuple, list)) or len(pair) != 2:
                 raise QuestionRuleError("malformed")
             name, description = pair
-            pairs.append((_text(name, name=True), _text(description)))
+            name = _text(name, name=True)
+            if name in names:
+                raise QuestionRuleError("malformed")
+            names.add(name)
+            pairs.append((name, _text(description)))
         if len(pairs) > 255:
             raise QuestionRuleError("too_many_options")
         if not any(_escape(name) for name, _ in pairs):

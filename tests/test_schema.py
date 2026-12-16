@@ -37,6 +37,13 @@ def test_load_migrations():
     )
 
 
+def test_case_10_schema_error_keeps_versions():
+    error = SchemaError("ahead", [3, 4])
+    assert error.reason == "ahead"
+    assert error.versions == (3, 4)
+    assert str(error) == "ahead: [3, 4]"
+
+
 def test_migration_gap_rejected(tmp_path, monkeypatch):
     (tmp_path / "0002_gap.sql").write_text("select 1")
     monkeypatch.setattr("jev_decision_layer.schema.resources.files", lambda _: tmp_path)
