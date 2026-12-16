@@ -20,6 +20,7 @@ class Migration:
 class SchemaError(Exception):
     def __init__(self, reason, versions=()):
         self.reason = reason
+        self.versions = tuple(versions)
         super().__init__(f"{reason}: {versions}")
 
 

@@ -7,6 +7,6 @@ Read `ARCHITECTURE.md` before changing anything. It says what each piece does an
 do.
 
 Tests never call the live TypeSafe API, and nothing in this repository holds a key or a token. CI
-runs the shared Python checks on every push. Mutation testing is skipped there because the
-repository is private, so every build runs `mutmut run` locally and records `mutmut results` in its
-proof.
+runs the shared Python checks on every push, including mutation. A builder does not run mutation on
+the laptop (Workflow upkeep decision 105). Every mutant CI leaves alive is explained in
+`.mutation-survivors.yml`.

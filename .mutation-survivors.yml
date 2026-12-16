@@ -100,3 +100,7 @@
   reason: The contract specifies that DecisionError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
 - mutant: jev_decision_layer.decisions.xǁLabelErrorǁ__init____mutmut_2
   reason: The contract specifies that LabelError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
+- mutant: jev_decision_layer.cli.x__run__mutmut_3
+  reason: Forcing autocommit on check-schema changes no read result. Purge executes one UPDATE statement, which PostgreSQL commits atomically whether the connection is in autocommit mode or the connection context commits it before the command prints. No public output or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_18
+  reason: Psycopg defaults the omitted conninfo argument to the same empty string passed by the command, so libpq receives the same environment-based connection parameters and behavior.

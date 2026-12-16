@@ -234,6 +234,29 @@ def test_choice_pair_sequence_and_malformed_direct_inputs():
     reason(exc, "empty_text")
 
 
+def test_case_11_duplicate_choice_names():
+    for pairs in (
+        [("refund", None), ("refund", "Asks for money back"), ("other", None)],
+        [("refund", None), ("other", None), ("other", None)],
+        [(f"v{i}", None) for i in range(256)] + [("v0", None)],
+    ):
+        with pytest.raises(QuestionRuleError) as exc:
+            Choice(pairs)
+        reason(exc, "malformed")
+    assert Choice([("Refund", None), ("refund", None), ("other", None)]).options
+    assert Choice({"refund": None, "other": None}).options
+
+
+def test_case_12_empty_choice_rule_order():
+    for options in ({}, ()):
+        with pytest.raises(QuestionRuleError) as exc:
+            Choice(options)
+        reason(exc, "no_escape_option")
+    assert check_questions({"q": {"type": "choice", "criteria": {}}}) == [
+        Refusal("q", "no_escape_option", RULES["no_escape_option"])
+    ]
+
+
 def test_blank_text_and_bad_set_values():
     for value in ("", "   "):
         for maker in (
