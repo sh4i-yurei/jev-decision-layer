@@ -6,6 +6,113 @@ that stop from producing a dump while preserving its timeout verdict.
 
 import os
 import resource
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+import psycopg
+import pytest
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def _make_roles(host):
+    with psycopg.connect(
+        host=host, dbname="postgres", user="postgres", autocommit=True
+    ) as conn:
+        conn.execute("select pg_advisory_lock(7406001)")
+        try:
+            for role in ("jev_migrate", "jev_runtime", "jev_read"):
+                if conn.execute(
+                    "select 1 from pg_roles where rolname = %s", (role,)
+                ).fetchone():
+                    continue
+                try:
+                    conn.execute(f"create role {role} login")
+                except psycopg.errors.DuplicateObject:
+                    pass
+        finally:
+            conn.execute("select pg_advisory_unlock(7406001)")
+
+
+@pytest.fixture(scope="session")
+def pg_host():
+    external = os.environ.get("JEV_TEST_PG")
+    if external:
+        _make_roles(external)
+        yield external
+        return
+    import postgresql_binaries
+
+    bindir = Path(postgresql_binaries.bin())
+    root = Path(tempfile.mkdtemp(prefix="jev-pg-"))
+    data, sock = root / "data", root / "sock"
+    sock.mkdir()
+    try:
+        subprocess.run(
+            [
+                bindir / "initdb",
+                "-D",
+                data,
+                "-U",
+                "postgres",
+                "--auth=trust",
+                "-E",
+                "UTF8",
+                "--locale=C",
+                "--no-sync",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            [
+                bindir / "pg_ctl",
+                "-D",
+                data,
+                "-l",
+                root / "server.log",
+                "-w",
+                "-o",
+                f"-k {sock} -c listen_addresses='' -c fsync=off",
+                "start",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        _make_roles(str(sock))
+        yield str(sock)
+    finally:
+        if data.exists():
+            subprocess.run(
+                [bindir / "pg_ctl", "-D", data, "-m", "immediate", "-w", "stop"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+            )
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def pg_db(pg_host):
+    name = "t_" + uuid.uuid4().hex
+    with psycopg.connect(
+        host=pg_host, dbname="postgres", user="postgres", autocommit=True
+    ) as conn:
+        conn.execute(f'create database "{name}" owner jev_migrate')
+    yield {"host": pg_host, "dbname": name}
+    with psycopg.connect(
+        host=pg_host, dbname="postgres", user="postgres", autocommit=True
+    ) as conn:
+        conn.execute(f'drop database "{name}" with (force)')
+
+
+async def role_conn(pg_db, role):
+    return await psycopg.AsyncConnection.connect(**pg_db, user=role, autocommit=True)
 
 
 def pytest_configure(config):

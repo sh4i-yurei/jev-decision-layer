@@ -2,10 +2,10 @@
 name = "jev-decision-layer"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["psycopg[binary]==3.3.10"]
 
 [project.optional-dependencies]
-test = ["pytest==9.1.1", "pytest-cov==7.1.0", "mutmut==3.8.0"]
+test = ["pytest==9.1.1", "pytest-cov==7.1.0", "mutmut==3.8.0", "anyio==4.16.0", "postgresql-binaries @ https://files.pythonhosted.org/packages/c1/d6/5bf88efbd89c599506a141e547ecb5607384dc3fa706360b971cd9bdd530/postgresql_binaries-18.6.0-py3-none-manylinux_2_17_x86_64.whl#sha256=e25217097466f049d4b577b4e980f2ef5fbc6fb0a71f7260a2ef5ca247af0477"]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]
