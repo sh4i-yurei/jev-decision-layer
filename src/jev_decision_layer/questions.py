@@ -1,6 +1,8 @@
 """Typed questions, stable wording versions, and request rule checks."""
 
 import hashlib
+
+FORM_KIND = "sorted-wire-json-v1"
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass

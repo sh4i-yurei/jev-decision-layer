@@ -62,3 +62,31 @@
   reason: The contract specifies TypeError for this input and does not specify the exception message.
 - mutant: jev_decision_layer.questions.xǁQuestionSetǁfrom_wire__mutmut_10
   reason: from_wire rejects invalid questions through check_questions before this parser call; valid questions do not use the parser's internal error name.
+- mutant: jev_decision_layer.schema.x_load_migrations__mutmut_44
+  reason: Python treats UTF-8 and utf-8 as the same codec, so migration SQL is decoded identically.
+- mutant: jev_decision_layer.schema.x__applied__mutmut_4
+  reason: PostgreSQL treats these unquoted identifiers and SQL keywords the same regardless of case.
+- mutant: jev_decision_layer.schema.x__applied__mutmut_9
+  reason: PostgreSQL treats these unquoted identifiers and SQL keywords the same regardless of case.
+- mutant: jev_decision_layer.schema.x__compare__mutmut_3
+  reason: Missing schema has no version involved; the contract requires the reason, not the rendering of an empty version collection.
+- mutant: jev_decision_layer.schema.x__compare__mutmut_5
+  reason: Missing schema has no version involved; the contract requires the reason, not the rendering of an empty version collection.
+- mutant: jev_decision_layer.schema.x_migrate__mutmut_3
+  reason: The changed ValueError message still names autocommit; the contract does not require exact surrounding text.
+- mutant: jev_decision_layer.schema.x_migrate__mutmut_17
+  reason: PostgreSQL treats these unquoted identifiers and SQL keywords the same regardless of case.
+- mutant: jev_decision_layer.decisions.x_reuse_key__mutmut_3
+  reason: json.dumps treats ensure_ascii=None and ensure_ascii=False identically; both keep non-ASCII text literal.
+- mutant: jev_decision_layer.decisions.x_reuse_key__mutmut_10
+  reason: The hashed value is a JSON array, which contains no object key separators; changing the colon separator has no effect.
+- mutant: jev_decision_layer.decisions.x_reuse_key__mutmut_14
+  reason: Python treats UTF-8 and utf-8 as the same codec, so the hashed bytes are identical.
+- mutant: jev_decision_layer.decisions.x__validate__mutmut_3
+  reason: The changed ValueError message still names outcome; the contract does not require exact surrounding text.
+- mutant: jev_decision_layer.decisions.x__validate__mutmut_22
+  reason: The changed ValueError message still names replacements; the contract does not require exact surrounding text.
+- mutant: jev_decision_layer.decisions.x__validate__mutmut_54
+  reason: The changed ValueError message still names cost_usd; the contract does not require exact surrounding text.
+- mutant: jev_decision_layer.decisions.x__validate__mutmut_60
+  reason: The changed ValueError message still names cutoffs_named; the contract does not require exact surrounding text.
