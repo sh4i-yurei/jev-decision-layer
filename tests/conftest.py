@@ -29,7 +29,7 @@ def _make_roles(host):
     ) as conn:
         conn.execute("select pg_advisory_lock(7406001)")
         try:
-            for role in ("jev_migrate", "jev_runtime", "jev_read"):
+            for role in ("jev_migrate", "jev_runtime", "jev_read", "jev_nobody"):
                 if conn.execute(
                     "select 1 from pg_roles where rolname = %s", (role,)
                 ).fetchone():

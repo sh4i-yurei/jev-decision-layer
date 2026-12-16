@@ -27,7 +27,10 @@ def test_server_version(pg_host):
 def test_load_migrations():
     migrations = load_migrations()
     assert [m.version for m in migrations] == list(range(1, len(migrations) + 1))
-    assert [(m.version, m.name) for m in migrations] == [(1, "decisions_log")]
+    assert [(m.version, m.name) for m in migrations] == [
+        (1, "decisions_log"),
+        (2, "log_features"),
+    ]
     assert (
         migrations[0].sha256
         == __import__("hashlib").sha256(migrations[0].sql.encode()).hexdigest()
@@ -91,20 +94,26 @@ def test_migration_sql_is_utf8_with_non_utf8_resource_default(monkeypatch):
 @pytest.mark.anyio
 async def test_migrate_and_check_as_each_role(pg_db):
     async with await role_conn(pg_db, "jev_migrate") as conn:
-        assert await migrate(conn) == 1
-        row = await (
+        assert await migrate(conn) == 2
+        rows = await (
             await conn.execute(
-                "select version, name, sha256, applied_at from schema_migrations"
+                "select version, name, sha256, applied_at from schema_migrations order by version"
             )
-        ).fetchone()
-        assert row[:3] == (1, "decisions_log", load_migrations()[0].sha256)
-        applied_at = row[3]
+        ).fetchall()
+        migrations = load_migrations()
+        assert [row[:3] for row in rows] == [
+            (1, "decisions_log", migrations[0].sha256),
+            (2, "log_features", migrations[1].sha256),
+        ]
+        applied_at = [row[3] for row in rows]
         assert await migrate(conn) == 0
         assert (
             await (
-                await conn.execute("select applied_at from schema_migrations")
-            ).fetchone()
-        )[0] == applied_at
+                await conn.execute(
+                    "select applied_at from schema_migrations order by version"
+                )
+            ).fetchall()
+        ) == [(value,) for value in applied_at]
     for role in ("jev_migrate", "jev_runtime", "jev_read"):
         async with await role_conn(pg_db, role) as conn:
             assert await check_schema(conn) is None
@@ -125,16 +134,21 @@ async def test_migrate_requires_autocommit(pg_db):
 
 @pytest.mark.anyio
 async def test_concurrent_migrate(pg_db):
+    count = len(load_migrations())
     migrations = [
         *load_migrations(),
-        Migration(2, "slow", "select pg_sleep(0.3); create table slow_table (id int)"),
+        Migration(
+            count + 1,
+            "slow",
+            "select pg_sleep(0.3); create table slow_table (id int)",
+        ),
     ]
 
     async def run():
         async with await role_conn(pg_db, "jev_migrate") as conn:
             return await migrate(conn, migrations)
 
-    assert sorted(await asyncio.gather(run(), run())) == [0, 2]
+    assert sorted(await asyncio.gather(run(), run())) == [0, count + 1]
     async with await role_conn(pg_db, "jev_migrate") as conn:
         assert (
             await (
@@ -142,7 +156,7 @@ async def test_concurrent_migrate(pg_db):
                     "select version from schema_migrations order by version"
                 )
             ).fetchall()
-        ) == [(1,), (2,)]
+        ) == [(version,) for version in range(1, count + 2)]
         assert (
             await (await conn.execute("select to_regclass('slow_table')")).fetchone()
         )[0] == "slow_table"
@@ -152,9 +166,14 @@ async def test_concurrent_migrate(pg_db):
 async def test_migration_rollback_and_lock_release(pg_db):
     async with await role_conn(pg_db, "jev_migrate") as conn:
         await migrate(conn)
+        count = len(load_migrations())
         bad = [
             *load_migrations(),
-            Migration(2, "broken", "create table rolled_back (id int); select 1 / 0"),
+            Migration(
+                count + 1,
+                "broken",
+                "create table rolled_back (id int); select 1 / 0",
+            ),
         ]
         with pytest.raises(psycopg.errors.DivisionByZero):
             await migrate(conn, bad)
@@ -165,11 +184,11 @@ async def test_migration_rollback_and_lock_release(pg_db):
             await (
                 await conn.execute("select version from schema_migrations")
             ).fetchall()
-        ) == [(1,)]
+        ) == [(version,) for version in range(1, count + 1)]
         async with await role_conn(pg_db, "jev_migrate") as second:
             fixed = [
                 *load_migrations(),
-                Migration(2, "fixed", "create table rolled_back (id int)"),
+                Migration(count + 1, "fixed", "create table rolled_back (id int)"),
             ]
             assert await asyncio.wait_for(migrate(second, fixed), 5) == 1
 
@@ -186,23 +205,25 @@ async def test_schema_errors(pg_db, monkeypatch):
         with pytest.raises(SchemaError, match="missing"):
             await check_schema(conn)
         await migrate(conn)
+        original = load_migrations()
+        count = len(original)
         altered = [
             Migration(1, "decisions_log", "select 1"),
-            Migration(2, "next", "select 2"),
+            *original[1:],
+            Migration(count + 1, "next", "select 2"),
         ]
         with pytest.raises(SchemaError) as exc:
             await migrate(conn, altered)
         assert exc.value.reason == "changed"
         assert "1" in str(exc.value)
-        original = load_migrations()
         monkeypatch.setattr(
             "jev_decision_layer.schema.load_migrations",
-            lambda: [*original, Migration(2, "next", "select 2")],
+            lambda: [*original, Migration(count + 1, "next", "select 2")],
         )
         with pytest.raises(SchemaError) as exc:
             await check_schema(conn)
         assert exc.value.reason == "behind"
-        assert "2" in str(exc.value)
+        assert str(count + 1) in str(exc.value)
         await conn.execute(
             "update schema_migrations set sha256='wrong' where version=1"
         )
@@ -215,16 +236,17 @@ async def test_schema_errors(pg_db, monkeypatch):
             (original[0].sha256,),
         )
         await conn.execute(
-            "insert into schema_migrations(version,name,sha256) values (3,'ahead','x')"
+            "insert into schema_migrations(version,name,sha256) values (%s,'ahead','x')",
+            (count + 2,),
         )
         with pytest.raises(SchemaError) as exc:
             await check_schema(conn)
         assert exc.value.reason == "ahead"
-        assert "3" in str(exc.value)
+        assert str(count + 2) in str(exc.value)
         with pytest.raises(SchemaError) as exc:
             await migrate(conn, original)
         assert exc.value.reason == "ahead"
-        assert "3" in str(exc.value)
+        assert str(count + 2) in str(exc.value)
 
 
 @pytest.mark.anyio
