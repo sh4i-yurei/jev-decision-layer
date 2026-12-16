@@ -41,6 +41,13 @@ def test_migration_gap_rejected(tmp_path, monkeypatch):
         load_migrations()
 
 
+def test_migration_filename_requires_four_digits(tmp_path, monkeypatch):
+    (tmp_path / "01_short.sql").write_text("select 1")
+    monkeypatch.setattr("jev_decision_layer.schema.resources.files", lambda _: tmp_path)
+    with pytest.raises(ValueError, match="migration sequence"):
+        load_migrations()
+
+
 @pytest.mark.anyio
 async def test_migrate_and_check_as_each_role(pg_db):
     async with await role_conn(pg_db, "jev_migrate") as conn:
@@ -146,6 +153,7 @@ async def test_schema_errors(pg_db, monkeypatch):
         with pytest.raises(SchemaError) as exc:
             await migrate(conn, altered)
         assert exc.value.reason == "changed"
+        assert "1" in str(exc.value)
         original = load_migrations()
         monkeypatch.setattr(
             "jev_decision_layer.schema.load_migrations",
@@ -154,12 +162,14 @@ async def test_schema_errors(pg_db, monkeypatch):
         with pytest.raises(SchemaError) as exc:
             await check_schema(conn)
         assert exc.value.reason == "behind"
+        assert "2" in str(exc.value)
         await conn.execute(
             "update schema_migrations set sha256='wrong' where version=1"
         )
         with pytest.raises(SchemaError) as exc:
             await check_schema(conn)
         assert exc.value.reason == "changed"
+        assert "1" in str(exc.value)
         await conn.execute(
             "update schema_migrations set sha256=%s where version=1",
             (original[0].sha256,),
@@ -170,9 +180,11 @@ async def test_schema_errors(pg_db, monkeypatch):
         with pytest.raises(SchemaError) as exc:
             await check_schema(conn)
         assert exc.value.reason == "ahead"
+        assert "3" in str(exc.value)
         with pytest.raises(SchemaError) as exc:
             await migrate(conn, original)
         assert exc.value.reason == "ahead"
+        assert "3" in str(exc.value)
 
 
 @pytest.mark.anyio

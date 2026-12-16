@@ -147,11 +147,43 @@ async def test_reuse_first_answer_and_copy(pg_db):
     async with await role_conn(pg_db, "jev_read") as conn:
         row = await (
             await conn.execute(
-                "select outcome,reused_from,replacements,input_tokens,cost_usd,model_answered from records where id=%s",
+                "select outcome,reused_from,replacements,input_tokens,cost_usd,model_answered,cutoffs_named from records where id=%s",
                 (copy,),
             )
         ).fetchone()
-        assert row == ("reused", first, 2, None, None, record.model_answered)
+        assert row == ("reused", first, 2, None, None, record.model_answered, True)
+
+
+@pytest.mark.anyio
+async def test_answered_reuse_key_uses_model_sent(pg_db):
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        await migrate(conn)
+    record = answered(model_sent="sent", model_answered="reply")
+    async with await role_conn(pg_db, "jev_runtime") as conn:
+        record_id = await write(conn, record)
+        sent_key = reuse_key(record.body, "sent", record.questions.version)
+        reply_key = reuse_key(record.body, "reply", record.questions.version)
+        assert (await find_reusable(conn, sent_key)).id == record_id
+        assert await find_reusable(conn, reply_key) is None
+
+
+@pytest.mark.anyio
+async def test_zero_tokens_and_cost_are_valid(pg_db):
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        await migrate(conn)
+    async with await role_conn(pg_db, "jev_runtime") as conn:
+        record_id = await write(
+            conn, answered(input_tokens=0, output_tokens=0, cost_usd=Decimal("0"))
+        )
+    async with await role_conn(pg_db, "jev_read") as conn:
+        assert (
+            await (
+                await conn.execute(
+                    "select input_tokens,output_tokens,cost_usd from records where id=%s",
+                    (record_id,),
+                )
+            ).fetchone()
+        ) == (0, 0, Decimal("0"))
 
 
 @pytest.mark.anyio
@@ -208,6 +240,7 @@ def test_answer_forms_preserve_option_order():
     wire = _answers_to_wire(original)
     assert list(wire) == ["sec", "dep", "kind"]
     assert list(wire["kind"]["probabilities"]) == list(original["kind"].probabilities)
+    assert wire["kind"]["type"] == "choice"
     assert _answers_from_wire(json.loads(json.dumps(wire))) == original
 
 
