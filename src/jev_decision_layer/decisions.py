@@ -286,12 +286,16 @@ async def record_decision(conn, record_id, caller, decided):
 
 
 async def spent_today(conn):
-    """Return what the records written today, by the UTC day, cost. Runs as jev_runtime."""
+    """Return what the records written today, by the UTC day, cost. Runs as jev_runtime.
+
+    The result always has the column's scale of 9 places, including when nothing
+    was spent yet.
+    """
     cursor = await conn.execute(
         "select cost_usd from spend_days where day = (now() at time zone 'UTC')::date"
     )
     row = await cursor.fetchone()
-    return Decimal("0") if row is None else row[0]
+    return Decimal("0.000000000") if row is None else row[0]
 
 
 async def write_label(conn, record_id, question, label, labeller):

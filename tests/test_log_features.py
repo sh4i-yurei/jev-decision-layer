@@ -13,7 +13,7 @@ import psycopg
 import pytest
 
 import pg_archive
-from conftest import role_conn
+from conftest import fresh_database, role_conn
 from jev_decision_layer.decisions import (
     DecisionError,
     LabelError,
@@ -33,6 +33,7 @@ from test_decisions import answered
 
 InsufficientPrivilege = psycopg.errors.InsufficientPrivilege
 CheckViolation = psycopg.errors.CheckViolation
+ForeignKeyViolation = psycopg.errors.ForeignKeyViolation
 NEW_TABLES = ("spend_days", "labels")
 ALL_TABLES = (
     "records",
@@ -338,7 +339,10 @@ async def test_case09_only_runtime_may_call_record_decision(pg_db):
 async def test_case10_spend_counts_every_cost(pg_db):
     await migrated(pg_db)
     async with await role_conn(pg_db, "jev_runtime") as conn:
-        assert await spent_today(conn) == Decimal("0")
+        empty = await spent_today(conn)
+        assert isinstance(empty, Decimal), type(empty)
+        assert empty == Decimal("0.000000000")
+        assert empty.as_tuple().exponent == -9, empty
         first = answered(caller="router")
         first_id = await write(conn, replace_cost(first, "0.000123456"))
         await write(conn, replace_cost(first, "0.5"))
@@ -356,16 +360,64 @@ def replace_cost(record, cost):
     return replace(record, cost_usd=Decimal(cost))
 
 
+FAR_ZONES = ("Pacific/Kiritimati", "Pacific/Pago_Pago")
+
+
+async def utc_date(db):
+    async with await role_conn(db, "jev_read") as conn:
+        return await value(conn, "select (now() at time zone 'UTC')::date")
+
+
+async def on_one_utc_day(pg_host, check):
+    """Run check on a fresh migrated database, and once more on another if the
+    server's UTC date changed during the run, so UTC midnight can't fail it."""
+    for _ in range(2):
+        with fresh_database(pg_host) as db:
+            await migrated(db)
+            started = await utc_date(db)
+            failure = None
+            try:
+                await check(db)
+            except AssertionError as exc:
+                failure = exc
+            if await utc_date(db) == started:
+                if failure is not None:
+                    raise failure
+                return
+    pytest.fail("both runs crossed UTC midnight")
+
+
+async def zoned_conn(db, role, zone):
+    conn = await role_conn(db, role)
+    await conn.execute(f"set timezone = '{zone}'")
+    return conn
+
+
 @pytest.mark.anyio
-async def test_case11_spend_day_is_the_utc_day(pg_db):
-    await migrated(pg_db)
-    for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
-        async with await role_conn(pg_db, "jev_runtime") as conn:
-            await conn.execute(f"set timezone = '{zone}'")
-            await write(conn, answered(caller="router"))
-    async with await role_conn(pg_db, "jev_read") as conn:
-        today = await value(conn, "select (now() at time zone 'UTC')::date")
-        assert await rows(conn, "select day from spend_days") == [(today,)]
+async def test_case11_spend_day_is_the_utc_day(pg_host):
+    async def check(db):
+        for zone in FAR_ZONES:
+            async with await zoned_conn(db, "jev_runtime", zone) as conn:
+                await write(conn, answered(caller="router"))
+        async with await role_conn(db, "jev_read") as conn:
+            today = await value(conn, "select (now() at time zone 'UTC')::date")
+            assert await rows(conn, "select day from spend_days") == [(today,)]
+
+    await on_one_utc_day(pg_host, check)
+
+
+@pytest.mark.anyio
+async def test_case11_spent_today_reads_the_utc_day(pg_host):
+    async def check(db):
+        async with await role_conn(db, "jev_runtime") as conn:
+            await write(conn, replace_cost(answered(caller="router"), "0.25"))
+        for zone in FAR_ZONES:
+            async with await zoned_conn(db, "jev_runtime", zone) as conn:
+                spent = await spent_today(conn)
+            assert isinstance(spent, Decimal), (zone, spent)
+            assert str(spent) == "0.250000000", (zone, spent)
+
+    await on_one_utc_day(pg_host, check)
 
 
 @pytest.mark.anyio
@@ -417,21 +469,27 @@ async def test_case13_login_with_no_grants_reads_nothing(pg_db):
 
 
 @pytest.mark.anyio
-async def test_new_tables_grant_nothing_to_public(pg_db):
-    """Case 13 is stopped at the schema, which jev_nobody can't use, before it reaches
-    a table. This checks the tables' own grants, so a grant to public shows."""
+async def test_case13_new_relations_grant_nothing_to_public(pg_db):
+    """jev_nobody is stopped at the schema before any table grant, so this reads the
+    new relations' own access lists, where a grant to public (grantee 0) shows."""
     await migrated(pg_db)
     async with await role_conn(pg_db, "jev_migrate") as conn:
-        for table in NEW_TABLES:
-            for privilege in ("select", "insert", "update", "delete"):
-                assert (
-                    await value(
-                        conn,
-                        "select has_table_privilege('jev_nobody', %s, %s)",
-                        (f"public.{table}", privilege),
-                    )
-                    is False
-                ), (table, privilege)
+        grants = await rows(
+            conn,
+            """select c.relname, a.grantee, a.privilege_type
+            from pg_class c
+            cross join lateral aclexplode(coalesce(
+                c.relacl,
+                acldefault(
+                    case c.relkind when 'S' then 's'::"char" else 'r'::"char" end,
+                    c.relowner
+                )
+            )) a
+            where c.relnamespace = 'public'::regnamespace
+            and c.relname in ('spend_days', 'labels', 'labels_id_seq')""",
+        )
+    assert {name for name, _, _ in grants} == {"spend_days", "labels", "labels_id_seq"}
+    assert [grant for grant in grants if grant[1] == 0] == []
 
 
 @pytest.mark.anyio
@@ -551,7 +609,9 @@ async def test_case17_bad_labels_write_nothing(pg_db, monkeypatch):
         cases = [
             (record_id, "sec", "yes", "bad_label"),
             (record_id, "sec", "True", "bad_label"),
+            (record_id, "sec", " true", "bad_label"),
             (record_id, "kind", "Tests_Only", "bad_label"),
+            (record_id, "kind", "tests_only ", "bad_label"),
             (record_id, "kind", "maybe", "bad_label"),
             (record_id, "nope", "true", "no_such_question"),
             (refused_id, "sec", "true", "no_questions"),
@@ -657,6 +717,18 @@ async def test_case19_purge_clears_old_text_only(pg_db):
         )
         assert source.id == old_id
         assert await spent_today(conn) == spent
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        async with conn.transaction():
+            edge = await value(conn, "select now() - interval '90 days'")
+            edge_id = await write(
+                conn, answered(caller="router", received_at=edge, body="edge body")
+            )
+            assert await purge(conn) == 0
+        body, raw_reply, purged_at = (await rows(conn, PURGE_SNAPSHOT, (edge_id,)))[0][
+            :3
+        ]
+        assert (body, purged_at) == ("edge body", None)
+        assert raw_reply is not None
 
 
 @pytest.mark.anyio
@@ -666,3 +738,54 @@ async def test_case20_only_the_owner_can_purge(pg_db):
         async with await role_conn(pg_db, role) as conn:
             with pytest.raises(InsufficientPrivilege):
                 await purge(conn)
+
+
+@pytest.mark.anyio
+async def test_case21_database_checks_hold_without_python(pg_db):
+    """mutmut doesn't mutate SQL, so these pin the checks no Python test reaches."""
+    await migrated(pg_db)
+    async with await role_conn(pg_db, "jev_runtime") as conn:
+        record_id = await write(conn, answered(caller="router"))
+        refused_id = await write(conn, outcome("refused", refusal="bad"))
+    insert_label = "insert into labels(record_id, question, label, labeller) values (%s, %s, %s, %s)"
+    spend = "select day, cost_usd from spend_days order by day"
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        spend_before = await rows(conn, spend)
+        for sql, params, kind, constraint in (
+            (
+                insert_label,
+                (record_id, "sec", "  ", "mark"),
+                CheckViolation,
+                "labels_label_text",
+            ),
+            (
+                insert_label,
+                (record_id, "sec", "true", "  "),
+                CheckViolation,
+                "labels_labeller_text",
+            ),
+            (
+                insert_label,
+                (999999, "sec", "true", "mark"),
+                ForeignKeyViolation,
+                "labels_record_id_fkey",
+            ),
+            (
+                "insert into spend_days(day, cost_usd) values ('2000-01-01', -1)",
+                (),
+                CheckViolation,
+                "spend_days_cost_usd_check",
+            ),
+            (
+                "update records set decided = 'escalate', decided_at = now() where id = %s",
+                (refused_id,),
+                CheckViolation,
+                "records_decided_outcome",
+            ),
+        ):
+            error = await error_of(conn, sql, params)
+            assert isinstance(error, kind), (params, error)
+            assert error.diag.constraint_name == constraint, (params, error)
+        assert await value(conn, "select count(*) from labels") == 0
+        assert await rows(conn, spend) == spend_before
+        assert await decision_row(conn, refused_id) == (None, None)

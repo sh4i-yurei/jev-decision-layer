@@ -4,6 +4,7 @@ mutmut stops a long-running mutant with SIGXCPU. Limiting core output keeps
 that stop from producing a dump while preserving its timeout verdict.
 """
 
+import contextlib
 import os
 import resource
 import shutil
@@ -97,18 +98,27 @@ def pg_host():
         shutil.rmtree(root, ignore_errors=True)
 
 
-@pytest.fixture
-def pg_db(pg_host):
+@contextlib.contextmanager
+def fresh_database(pg_host):
+    """Create an empty database owned by jev_migrate, and drop it afterwards."""
     name = "t_" + uuid.uuid4().hex
     with psycopg.connect(
         host=pg_host, dbname="postgres", user="postgres", autocommit=True
     ) as conn:
         conn.execute(f'create database "{name}" owner jev_migrate')
-    yield {"host": pg_host, "dbname": name}
-    with psycopg.connect(
-        host=pg_host, dbname="postgres", user="postgres", autocommit=True
-    ) as conn:
-        conn.execute(f'drop database "{name}" with (force)')
+    try:
+        yield {"host": pg_host, "dbname": name}
+    finally:
+        with psycopg.connect(
+            host=pg_host, dbname="postgres", user="postgres", autocommit=True
+        ) as conn:
+            conn.execute(f'drop database "{name}" with (force)')
+
+
+@pytest.fixture
+def pg_db(pg_host):
+    with fresh_database(pg_host) as db:
+        yield db
 
 
 async def role_conn(pg_db, role):
