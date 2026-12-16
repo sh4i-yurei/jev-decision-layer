@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import postgresql_binaries
@@ -46,6 +48,39 @@ def test_migration_filename_requires_four_digits(tmp_path, monkeypatch):
     monkeypatch.setattr("jev_decision_layer.schema.resources.files", lambda _: tmp_path)
     with pytest.raises(ValueError, match="migration sequence"):
         load_migrations()
+
+
+def test_migrations_are_sorted_by_filename(tmp_path, monkeypatch):
+    later = tmp_path / "0002_later.sql"
+    earlier = tmp_path / "0001_earlier.sql"
+    later.write_text("select 2")
+    earlier.write_text("select 1")
+
+    class ReverseFolder:
+        def iterdir(self):
+            return iter((later, earlier))
+
+    monkeypatch.setattr(
+        "jev_decision_layer.schema.resources.files", lambda _: ReverseFolder()
+    )
+    assert [(m.version, m.name) for m in load_migrations()] == [
+        (1, "earlier"),
+        (2, "later"),
+    ]
+
+
+def test_migration_sql_is_utf8_under_ascii_locale(tmp_path):
+    (tmp_path / "0001_words.sql").write_text("select 'é'", encoding="utf-8")
+    script = "import pathlib,sys; from jev_decision_layer import schema; schema.resources.files=lambda _: pathlib.Path(sys.argv[1]); print(schema.load_migrations()[0].sql.encode('utf-8').hex())"
+    env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "select 'é'".encode("utf-8").hex()
 
 
 @pytest.mark.anyio
