@@ -3,11 +3,11 @@ import json
 import subprocess
 from pathlib import Path
 
-import postgresql_binaries
 import psycopg
 import pytest
 from psycopg.types.json import Json, Jsonb
 
+import pg_archive
 from conftest import role_conn
 from jev_decision_layer.schema import (
     Migration,
@@ -269,7 +269,7 @@ async def test_dump_as_reader(pg_db):
             "insert into records(received_at,caller,outcome) values (now(),'dump_caller','spend_cap')"
         )
     command = [
-        Path(postgresql_binaries.bin()) / "pg_dump",
+        pg_archive.bindir() / "pg_dump",
         "-h",
         pg_db["host"],
         "-U",

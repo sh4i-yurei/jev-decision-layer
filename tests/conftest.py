@@ -15,6 +15,8 @@ from pathlib import Path
 import psycopg
 import pytest
 
+import pg_archive
+
 
 @pytest.fixture
 def anyio_backend():
@@ -47,9 +49,7 @@ def pg_host():
         _make_roles(external)
         yield external
         return
-    import postgresql_binaries
-
-    bindir = Path(postgresql_binaries.bin())
+    bindir = pg_archive.bindir()
     root = Path(tempfile.mkdtemp(prefix="jev-pg-"))
     data, sock = root / "data", root / "sock"
     sock.mkdir()
