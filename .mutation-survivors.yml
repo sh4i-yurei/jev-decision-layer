@@ -90,3 +90,13 @@
   reason: The changed ValueError message still names cost_usd; the contract does not require exact surrounding text.
 - mutant: jev_decision_layer.decisions.x__validate__mutmut_60
   reason: The changed ValueError message still names cutoffs_named; the contract does not require exact surrounding text.
+- mutant: jev_decision_layer.decisions.x_spent_today__mutmut_4
+  reason: PostgreSQL recognises time zone names without regard to case, so 'utc' names the same zone as 'UTC' and the query reads the same UTC day.
+- mutant: jev_decision_layer.decisions.x_spent_today__mutmut_5
+  reason: PostgreSQL treats these unquoted identifiers and SQL keywords the same regardless of case, and the quoted 'UTC' is unchanged.
+- mutant: jev_decision_layer.decisions.x_write_label__mutmut_19
+  reason: The left join's form is null exactly when the record's set_version is null, because records.set_version references question_sets(version) and question_sets.form is not null, so testing either column gives the same result.
+- mutant: jev_decision_layer.decisions.xǁDecisionErrorǁ__init____mutmut_2
+  reason: The contract specifies that DecisionError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
+- mutant: jev_decision_layer.decisions.xǁLabelErrorǁ__init____mutmut_2
+  reason: The contract specifies that LabelError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.

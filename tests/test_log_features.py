@@ -28,6 +28,7 @@ from jev_decision_layer.decisions import (
     write_label,
     write_reused,
 )
+from jev_decision_layer.questions import Choice, Noul, QuestionSet
 from jev_decision_layer.schema import check_schema, load_migrations, migrate
 from test_decisions import answered
 
@@ -644,6 +645,61 @@ async def test_case17_bad_labels_write_nothing(pg_db, monkeypatch):
         assert calls == []
         monkeypatch.undo()
         assert await value(conn, "select count(*) from labels") == 0
+
+
+@pytest.mark.anyio
+async def test_case17_noul_labels_need_no_criteria(pg_db):
+    """A Noul takes "true" or "false" whether or not its form describes them."""
+    questions = QuestionSet(
+        {
+            "only_true": Noul(instructions="Is it safe?", true="It is safe."),
+            "bare": Noul(),
+            "kind": Choice({"a": "First.", "other": "Anything else."}),
+        }
+    )
+    assert "criteria" not in questions.wire()["bare"]
+    assert "false" not in questions.wire()["only_true"]["criteria"]
+    await migrated(pg_db)
+    async with await role_conn(pg_db, "jev_runtime") as conn:
+        record_id = await write(conn, outcome("timed_out", questions=questions))
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+
+        async def label_or_reason(question, label):
+            try:
+                return await write_label(conn, record_id, question, label, "mark")
+            except LabelError as exc:
+                return exc.reason
+
+        ids = []
+        for question in ("only_true", "bare"):
+            written = {
+                label: await label_or_reason(question, label)
+                for label in ("true", "false")
+            }
+            assert all(isinstance(i, int) for i in written.values()), (
+                question,
+                written,
+            )
+            ids.extend(written.values())
+        assert len(set(ids)) == 4
+        for question, label in (
+            ("only_true", "yes"),
+            ("bare", "yes"),
+            ("only_true", "False"),
+            ("kind", "true"),
+        ):
+            assert (
+                await label_reason(
+                    write_label(conn, record_id, question, label, "mark")
+                )
+                == "bad_label"
+            ), (question, label)
+        assert await value(conn, "select count(*) from labels") == 4
+    async with await role_conn(pg_db, "jev_read") as conn:
+        assert await latest_labels(conn, record_id) == {
+            "only_true": "false",
+            "bare": "false",
+        }
 
 
 @pytest.mark.anyio
