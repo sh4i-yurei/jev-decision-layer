@@ -1,8 +1,6 @@
 import asyncio
 import json
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import postgresql_binaries
@@ -50,18 +48,30 @@ def test_migration_filename_requires_four_digits(tmp_path, monkeypatch):
         load_migrations()
 
 
-def test_migrations_are_sorted_by_filename(tmp_path, monkeypatch):
-    later = tmp_path / "0002_later.sql"
-    earlier = tmp_path / "0001_earlier.sql"
-    later.write_text("select 2")
-    earlier.write_text("select 1")
+class Resource:
+    def __init__(self, name, text):
+        self.name = name
+        self.data = text.encode("utf-8")
 
-    class ReverseFolder:
-        def iterdir(self):
-            return iter((later, earlier))
+    def read_text(self, encoding=None):
+        return self.data.decode(encoding or "ascii")
+
+
+class ResourceFolder:
+    def __init__(self, files):
+        self.files = files
+
+    def iterdir(self):
+        return iter(self.files)
+
+
+def test_migrations_are_sorted_by_filename(monkeypatch):
+    later = Resource("0002_later.sql", "select 2")
+    earlier = Resource("0001_earlier.sql", "select 1")
 
     monkeypatch.setattr(
-        "jev_decision_layer.schema.resources.files", lambda _: ReverseFolder()
+        "jev_decision_layer.schema.resources.files",
+        lambda _: ResourceFolder((later, earlier)),
     )
     assert [(m.version, m.name) for m in load_migrations()] == [
         (1, "earlier"),
@@ -69,18 +79,13 @@ def test_migrations_are_sorted_by_filename(tmp_path, monkeypatch):
     ]
 
 
-def test_migration_sql_is_utf8_under_ascii_locale(tmp_path):
-    (tmp_path / "0001_words.sql").write_text("select 'é'", encoding="utf-8")
-    script = "import pathlib,sys; from jev_decision_layer import schema; schema.resources.files=lambda _: pathlib.Path(sys.argv[1]); print(schema.load_migrations()[0].sql.encode('utf-8').hex())"
-    env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)],
-        env=env,
-        capture_output=True,
-        text=True,
+def test_migration_sql_is_utf8_with_non_utf8_resource_default(monkeypatch):
+    resource = Resource("0001_words.sql", "select 'é'")
+    monkeypatch.setattr(
+        "jev_decision_layer.schema.resources.files",
+        lambda _: ResourceFolder((resource,)),
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "select 'é'".encode("utf-8").hex()
+    assert load_migrations()[0].sql == "select 'é'"
 
 
 @pytest.mark.anyio
