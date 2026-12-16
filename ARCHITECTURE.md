@@ -30,7 +30,7 @@ with its own log.
 |---|---|---|---|---|
 | `pin.py` | Name the one model version every request uses | A single constant | — | Be duplicated: no other file names a model version |
 | `questions.py` | Hold every question this package asks, and refuse a question that breaks the rules | Typed Noul and Choice definitions with wording, criteria, options and cutoffs; a version hash of each set; a rule check the server also applies to incoming requests | Raises on a Score question and on a Choice with no "other" or "unknown" option | Send anything, or read the decisions log |
-| Decisions log | Record every request and its outcome, hold the daily spend counter, and reuse an earlier answer to the same question | `schema.py`, `decisions.py` and `migrations/`; a write that returns only after the record is stored; a lookup by request hash | A failed write raises, so no answer exists without its record | Store a secret value or a caller's token; delete a record (only the purge clears old bodies) |
+| Decisions log | Record every request and its outcome, record the caller's decision on an answer, hold the daily spend counter and the labels table, and reuse an earlier answer to the same question | `schema.py`, `decisions.py` and `migrations/`; a write that returns only after the record is stored; a lookup by request hash; the `record_decision` database function for the caller's decision; a labels table with the latest label per question; a purge function that clears old bodies | A failed write raises, so no answer exists without its record | Store a secret value or a caller's token; delete a record (only the purge clears old bodies); let the runtime login write a label |
 | Secret scan | Replace every secret in a request's text before it is sent | One Betterleaks run per request over all its decoded strings | Refuses the request when the scan fails, the text isn't UTF-8, or a path under `50_Personal` is named | Pass text on when the scan didn't exit cleanly; record a matched value |
 | Upstream | Forward a checked request to TypeSafe, retrying where retrying can help | One HTTP call per attempt, uncompressed, with the real key | Waits through 429, 503, 529, timeouts and lost connections; gives 408 and other 5xx five attempts; any other status is an error | Retry anywhere but here; fall back to any other model; hold a slot in the cap while waiting |
 | Reply check | Decide whether a reply can be trusted | Takes the request and the reply, returns the answers or an error | Any mismatch in model, answers, option names, probabilities or token counts is an error | Turn a bad reply into an answer |
@@ -49,8 +49,9 @@ with its own log.
   into "no".
 - **No answer leaves without its record.** The decisions log write comes before the reply.
 - **The database enforces the log's rules too.** The runtime login can only read and add records,
-  never change or delete one, and a record's required fields are check constraints, so a bug in
-  the code can't break them.
+  and fill in a record's decision once through the `record_decision` database function. It can
+  never change or delete anything else, and a record's required fields are check constraints, so a
+  bug in the code can't break them.
 - **A record never holds text that wasn't scanned.** A refused record has no body, and neither has
   any record written before the secret scan finished.
 - **Secrets stay out of the repository and the log.** The TypeSafe key and the database passwords

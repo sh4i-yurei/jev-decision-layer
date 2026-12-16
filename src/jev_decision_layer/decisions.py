@@ -244,3 +244,111 @@ async def write_reused(
             reused_from=source.id,
         ),
     )
+
+
+class DecisionError(ValueError):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+class LabelError(ValueError):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+DECIDED_MAX = 200
+
+
+def _blank(value):
+    return not isinstance(value, str) or not value.strip()
+
+
+async def record_decision(conn, record_id, caller, decided):
+    """Record what the caller's code decided for one of its answered records.
+
+    Runs as jev_runtime, whose only way to change a record is the record_decision
+    database function. Returns True when the decision was recorded and False when
+    the same decision was already there.
+    """
+    if _blank(decided) or len(decided) > DECIDED_MAX:
+        raise DecisionError("bad_value")
+    cursor = await conn.execute(
+        "select record_decision(%s, %s, %s)", (record_id, caller, decided)
+    )
+    result = (await cursor.fetchone())[0]
+    if result == "recorded":
+        return True
+    if result == "same":
+        return False
+    raise DecisionError(result)
+
+
+async def spent_today(conn):
+    """Return what the records written today, by the UTC day, cost. Runs as jev_runtime.
+
+    The result always has the column's scale of 9 places, including when nothing
+    was spent yet.
+    """
+    cursor = await conn.execute(
+        "select cost_usd from spend_days where day = (now() at time zone 'UTC')::date"
+    )
+    row = await cursor.fetchone()
+    return Decimal("0.000000000") if row is None else row[0]
+
+
+async def write_label(conn, record_id, question, label, labeller):
+    """Add one label for a question of a record and return the label's id.
+
+    Needs a login with insert on labels, which until slice 05 is only jev_migrate.
+    The runtime login can't write labels and the read login can't write anything.
+    """
+    if _blank(question) or _blank(label) or _blank(labeller):
+        raise LabelError("bad_value")
+    async with conn.transaction():
+        cursor = await conn.execute(
+            """select r.set_version, q.form from records r
+            left join question_sets q on q.version = r.set_version where r.id = %s""",
+            (record_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise LabelError("missing")
+        if row[0] is None:
+            raise LabelError("no_questions")
+        form = json.loads(row[1])
+        if question not in form:
+            raise LabelError("no_such_question")
+        asked = form[question]
+        allowed = ("true", "false") if asked["type"] == "noul" else asked["criteria"]
+        if label not in allowed:
+            raise LabelError("bad_label")
+        cursor = await conn.execute(
+            "insert into labels(record_id, question, label, labeller) values (%s, %s, %s, %s) returning id",
+            (record_id, question, label, labeller),
+        )
+        return (await cursor.fetchone())[0]
+
+
+async def latest_labels(conn, record_id):
+    """Return each question's winning label for a record: the row with the highest id."""
+    cursor = await conn.execute(
+        """select distinct on (question) question, label from labels
+        where record_id = %s order by question, id desc""",
+        (record_id,),
+    )
+    return dict(await cursor.fetchall())
+
+
+async def purge(conn):
+    """Clear the text of records received over 90 days ago and return how many changed.
+
+    Runs as jev_migrate; the other logins have no update on records.
+    """
+    cursor = await conn.execute(
+        """update records set body = null, raw_reply = null, purged_at = now()
+        where purged_at is null and received_at < now() - interval '90 days'
+        and (body is not null or raw_reply is not null)"""
+    )
+    return cursor.rowcount
