@@ -282,7 +282,7 @@ async def test_case_7_connection_errors(cli_env, monkeypatch, capsys, tmp_path):
         before = __import__("time").monotonic()
         assert timed_command(["migrate"], 25) == 3
         elapsed = __import__("time").monotonic() - before
-        assert 9 <= elapsed < 20
+        assert 9 <= elapsed < 10.8
         actual = capsys.readouterr()
         assert actual.out == ""
         assert actual.err.startswith("jev: database error: ConnectionTimeout: ")
@@ -320,7 +320,9 @@ def test_case_8_usage(monkeypatch, capsys):
         with pytest.raises(SystemExit) as exc:
             command(argv)
         assert exc.value.code == 2
-        assert capsys.readouterr().out == ""
+        actual = capsys.readouterr()
+        assert actual.out == ""
+        assert actual.err.startswith("usage: jev ")
     with pytest.raises(SystemExit) as exc:
         command(["--help"])
     assert exc.value.code == 0
@@ -328,6 +330,40 @@ def test_case_8_usage(monkeypatch, capsys):
     for name in ("migrate", "check-schema", "purge"):
         assert name in help_text
     assert "label" not in help_text and "serve" not in help_text
+    assert help_text.startswith("usage: jev ")
+
+
+@pytest.mark.anyio
+async def test_check_schema_prints_last_of_three_migrations(
+    cli_env, monkeypatch, capsys
+):
+    migrations = schema.load_migrations()
+    third = schema.Migration(4, "noop", "select 1")
+    monkeypatch.setattr(schema, "load_migrations", lambda: [*migrations, third])
+    assert await run(["migrate"]) == 0
+    output(capsys, "applied 3 migrations\n")
+    monkeypatch.setenv("PGUSER", "jev_read")
+    assert await run(["check-schema"]) == 0
+    output(capsys, "schema current at version 4\n")
+
+
+@pytest.mark.anyio
+async def test_schema_error_lists_multiple_versions(cli_env, monkeypatch, capsys):
+    async def behind(_conn):
+        raise schema.SchemaError("behind", [2, 3])
+
+    monkeypatch.setattr(schema, "check_schema", behind)
+    assert await run(["check-schema"]) == 4
+    output(capsys, "", "jev: schema behind: 2, 3\n")
+
+
+def test_database_error_prints_first_line(monkeypatch, capsys):
+    async def broken_connect(*_args, **_kwargs):
+        raise psycopg.OperationalError("first line\nsecond line")
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", broken_connect)
+    assert command(["migrate"]) == 3
+    output(capsys, "", "jev: database error: OperationalError: first line\n")
 
 
 @pytest.mark.anyio
