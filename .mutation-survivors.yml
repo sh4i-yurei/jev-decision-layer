@@ -62,8 +62,6 @@
   reason: The contract specifies TypeError for this input and does not specify the exception message.
 - mutant: jev_decision_layer.questions.xǁQuestionSetǁfrom_wire__mutmut_10
   reason: from_wire rejects invalid questions through check_questions before this parser call; valid questions do not use the parser's internal error name.
-- mutant: jev_decision_layer.schema.x_load_migrations__mutmut_9
-  reason: Removing redundant parentheses around the generator passed to sorted changes no result.
 - mutant: jev_decision_layer.schema.x_load_migrations__mutmut_44
   reason: Python treats UTF-8 and utf-8 as the same codec, so migration SQL is decoded identically.
 - mutant: jev_decision_layer.schema.x__applied__mutmut_4
