@@ -36,6 +36,35 @@ def request_refusal(reason):
     return Refusal(None, reason, REQUEST_RULES[reason])
 
 
+def test_case_21_public_request_refusal():
+    from jev_decision_layer import intake
+
+    assert intake.request_refusal(413, "too_large") == intake.Refused(
+        413, (request_refusal("too_large"),)
+    )
+    assert not hasattr(intake, "_request_refusal")
+
+
+def test_case_22_lone_surrogate_never_enters_refusal_text():
+    from jev_decision_layer import intake
+
+    bad_name = dict(ROUTER)
+    bad_name["\ud800q"] = bad_name.pop("sec")
+    rows = (
+        intake.check_body(request(questions=bad_name), None),
+        intake.check_headers(
+            [(b"x-jev-cutoffs", json.dumps({"\ud800q": [0.8, 0.2]}).encode())]
+        ),
+        intake.check_body(request(state="\ud800"), None),
+    )
+    assert rows[0] == intake.Refused(422, (request_refusal("json"),))
+    assert rows[1] == intake.Refused(422, (bad_cutoffs(),))
+    assert rows[2] == intake.Refused(422, (request_refusal("json"),))
+    for refused in rows:
+        refused.record_text().encode("utf-8")
+        refused.response_body().encode("utf-8")
+
+
 def test_case_1_accepted():
     from jev_decision_layer import intake, wire
 
