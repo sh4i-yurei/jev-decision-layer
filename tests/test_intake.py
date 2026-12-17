@@ -78,6 +78,9 @@ def test_case_2_cutoffs():
 
     for headers in (
         [(b"x-jev-cutoffs", b'{"sec":[0.8]}')],
+        [(b"x-jev-cutoffs", b'{"sec":[0.8,0.2,0.1]}')],
+        [(b"x-jev-cutoffs", b'{"sec":"ab"}')],
+        [(b"x-jev-cutoffs", b'{"sec":0.8}')],
         [(b"x-jev-cutoffs", b"[1]")],
         [(b"x-jev-cutoffs", b"{")],
         [(b"x-jev-cutoffs", b'{"sec":[0.8,0.2],"sec":[0.8,0.2]}')],
