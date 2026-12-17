@@ -436,6 +436,26 @@ def constructed(monkeypatch):
     return built
 
 
+async def refused_serve(constructed):
+    """`jev serve`'s exit status where it must refuse before it starts a server.
+
+    A build that starts one anyway serves until it is told to stop, so the wait is
+    bounded: once a server is built, or after 10 seconds, it is stopped and the test
+    fails instead of hanging.
+    """
+    serving = asyncio.create_task(run_status(["serve"]))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    while not (serving.done() or constructed) and loop.time() < deadline:
+        await asyncio.sleep(0.01)
+    if not serving.done():
+        for instance in constructed:
+            instance.should_exit = True
+        await asyncio.wait({serving}, timeout=10)
+        pytest.fail("jev serve started a server instead of refusing")
+    return serving.result()
+
+
 @pytest.mark.anyio
 async def test_case_25_serve_refuses_before_it_binds(
     serve_env, monkeypatch, capsys, constructed
@@ -443,20 +463,20 @@ async def test_case_25_serve_refuses_before_it_binds(
     with monkeypatch.context() as unreachable:
         unreachable.delenv("JEV_HOST")
         unreachable.setenv("PGPORT", "1")
-        assert await run_status(["serve"]) == 2
+        assert await refused_serve(constructed) == 2
         output(capsys, "", "jev: setting JEV_HOST is missing or invalid\n")
     monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4 x")
-    assert await run_status(["serve"]) == 2
+    assert await refused_serve(constructed) == 2
     output(capsys, "", "jev: setting TYPESAFE_API_KEY is missing or invalid\n")
     monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4-example")
     for grace in ("0", "16", "x"):
         monkeypatch.setenv("JEV_GRACE_SECONDS", grace)
-        assert await run_status(["serve"]) == 2
+        assert await refused_serve(constructed) == 2
         output(capsys, "", "jev: setting JEV_GRACE_SECONDS is missing or invalid\n")
     monkeypatch.delenv("JEV_GRACE_SECONDS")
     async with await role_conn(serve_env, "jev_migrate") as conn:
         assert await schema.migrate(conn, schema.load_migrations()[:2]) == 2
-    assert await run_status(["serve"]) == 4
+    assert await refused_serve(constructed) == 4
     output(capsys, "", "jev: schema behind: 3\n")
     assert constructed == []
 
