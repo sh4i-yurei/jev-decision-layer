@@ -7,10 +7,11 @@ import sys
 
 import psycopg
 
-from . import decisions, schema
+from . import callers, decisions, schema
 
 
-async def _run(command):
+async def _run(args):
+    command = args.command
     options = {"autocommit": True} if command == "migrate" else {}
     if "PGCONNECT_TIMEOUT" not in os.environ:
         options["connect_timeout"] = 10
@@ -22,6 +23,12 @@ async def _run(command):
             await schema.check_schema(conn)
             version = schema.load_migrations()[-1].version
             message = f"schema current at version {version}"
+        elif command == "caller" and args.action == "add":
+            await schema.check_schema(conn)
+            message = await callers.add(conn, args.name)
+        elif command == "caller":
+            await callers.revoke(conn, args.name)
+            message = f"revoked caller {args.name}"
         else:
             count = await decisions.purge(conn)
             message = f"cleared {count} records"
@@ -34,9 +41,17 @@ def main(argv=None):
     subcommands = parser.add_subparsers(dest="command", required=True)
     for name in ("migrate", "check-schema", "purge"):
         subcommands.add_parser(name)
+    actions = subcommands.add_parser("caller").add_subparsers(
+        dest="action", required=True
+    )
+    for action in ("add", "revoke"):
+        actions.add_parser(action).add_argument("name")
     args = parser.parse_args(argv)
     try:
-        return asyncio.run(_run(args.command))
+        return asyncio.run(_run(args))
+    except callers.CallerError as exc:
+        print(f"jev: {exc}", file=sys.stderr)
+        return 2
     except schema.SchemaError as exc:
         versions = (
             f": {', '.join(str(version) for version in exc.versions)}"

@@ -100,10 +100,14 @@
   reason: The contract specifies that DecisionError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
 - mutant: jev_decision_layer.decisions.xǁLabelErrorǁ__init____mutmut_2
   reason: The contract specifies that LabelError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
-- mutant: jev_decision_layer.cli.x__run__mutmut_3
-  reason: Forcing autocommit on check-schema changes no read result. Purge executes one UPDATE statement, which PostgreSQL commits atomically whether the connection is in autocommit mode or the connection context commits it before the command prints. No public output or stored record differs.
-- mutant: jev_decision_layer.cli.x__run__mutmut_18
+- mutant: jev_decision_layer.cli.x__run__mutmut_4
+  reason: Forcing autocommit on check-schema changes no read result. Purge, caller add and caller revoke each make one write statement, which PostgreSQL commits atomically whether the connection is in autocommit mode or the connection context commits it before the command prints. Caller add only reads before its one INSERT, and caller revoke raises only when its UPDATE changed no row, so a rollback and a commit leave the same rows. No public output or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_19
   reason: Psycopg defaults the omitted conninfo argument to the same empty string passed by the command, so libpq receives the same environment-based connection parameters and behavior.
+- mutant: jev_decision_layer.callers.x_new_token__mutmut_4
+  reason: secrets.token_urlsafe(None) uses secrets.DEFAULT_ENTROPY, which is 32 bytes, so the token has the same length and alphabet as with the explicit 32.
+- mutant: jev_decision_layer.callers.x_lookup__mutmut_3
+  reason: partition and rpartition split a header with exactly one space identically. With two or more spaces, partition leaves a space in the token, which fails the token pattern, and rpartition leaves a space in the scheme, which is not bearer, so both return None without a query. With no space both give an empty token or scheme and return None.
 - mutant: jev_decision_layer.wire.x__parse__mutmut_7
   reason: Python resolves UTF-8 and utf-8 to the same codec, so decoding accepts and refuses the same reply bytes.
 - mutant: jev_decision_layer.wire.x_body_for__mutmut_22

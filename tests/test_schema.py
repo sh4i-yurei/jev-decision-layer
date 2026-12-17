@@ -30,6 +30,7 @@ def test_load_migrations():
     assert [(m.version, m.name) for m in migrations] == [
         (1, "decisions_log"),
         (2, "log_features"),
+        (3, "callers"),
     ]
     assert (
         migrations[0].sha256
@@ -101,7 +102,7 @@ def test_migration_sql_is_utf8_with_non_utf8_resource_default(monkeypatch):
 @pytest.mark.anyio
 async def test_migrate_and_check_as_each_role(pg_db):
     async with await role_conn(pg_db, "jev_migrate") as conn:
-        assert await migrate(conn) == 2
+        assert await migrate(conn) == 3
         rows = await (
             await conn.execute(
                 "select version, name, sha256, applied_at from schema_migrations order by version"
@@ -111,6 +112,7 @@ async def test_migrate_and_check_as_each_role(pg_db):
         assert [row[:3] for row in rows] == [
             (1, "decisions_log", migrations[0].sha256),
             (2, "log_features", migrations[1].sha256),
+            (3, "callers", migrations[2].sha256),
         ]
         applied_at = [row[3] for row in rows]
         assert await migrate(conn) == 0
