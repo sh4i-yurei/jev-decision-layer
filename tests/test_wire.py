@@ -118,6 +118,7 @@ def invalid_replies():
         ("model", changed("model", value="jev-latest"), "model"),
         ("missing_answer", without("answers", "dep"), "answer_names"),
         ("extra_answer", changed("answers", "zzz", value={}), "answer_names"),
+        ("nonobject_answer", changed("answers", "sec", value=[]), "answer_type"),
         (
             "wrong_type",
             changed("answers", "sec", "type", value="choice"),
@@ -183,6 +184,21 @@ def test_maximum_token_count_is_accepted():
         ).input_tokens
         == 2147483647
     )
+
+
+def test_zero_token_counts_are_accepted():
+    raw = changed("usage", value={"input_tokens": 0, "output_tokens": 0})
+    checked = check_reply(raw, router_set())
+    assert (checked.input_tokens, checked.output_tokens) == (0, 0)
+    assert usage_of(raw) == (0, 0)
+
+
+def test_one_is_a_valid_noul_and_choice_probability():
+    raw = changed("answers", "sec", "noul", value=1)
+    raw = changed("answers", "kind", "probabilities", "tests_only", value=1, source=raw)
+    checked = check_reply(raw, router_set())
+    assert checked.answers["sec"] == NoulAnswer(1.0)
+    assert checked.answers["kind"].probabilities["tests_only"] == 1.0
 
 
 @pytest.mark.parametrize(
