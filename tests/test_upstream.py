@@ -78,7 +78,20 @@ async def test_answered_path_and_exact_request():
         pin.MODEL,
         pin.MODEL,
     )
-    assert result.answers == wire.check_reply(GOOD, router_set()).answers
+    assert result.answers == {
+        "sec": answers.NoulAnswer(0.34),
+        "dep": answers.NoulAnswer(0.58),
+        "kind": answers.ChoiceAnswer(
+            "behaviour_change",
+            {
+                "behaviour_change": 0.78,
+                "tests_only": 0.16,
+                "docs_or_comments_only": 0.02,
+                "formatting_or_renaming_only": 0.0,
+                "other_or_unknown": 0.04,
+            },
+        ),
+    }
     assert (result.input_tokens, result.output_tokens, result.cost_usd) == (
         2279,
         103,
@@ -426,9 +439,13 @@ async def test_every_forwarded_outcome_is_storable(pg_db):
                 assert row[8]["kind"] == {
                     "type": "choice",
                     "choice": "behaviour_change",
-                    "probabilities": wire.check_reply(GOOD, router_set())
-                    .answers["kind"]
-                    .probabilities,
+                    "probabilities": {
+                        "behaviour_change": 0.78,
+                        "tests_only": 0.16,
+                        "docs_or_comments_only": 0.02,
+                        "formatting_or_renaming_only": 0.0,
+                        "other_or_unknown": 0.04,
+                    },
                 }
             cursor = await conn.execute(
                 "select status,error from attempts where record_id=%s", (record_id,)
