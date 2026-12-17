@@ -160,3 +160,45 @@
   reason: HTTPX 0.29.0 defaults an omitted follow_redirects argument to False, the same value passed explicitly.
 - mutant: jev_decision_layer.intake.x__dump__mutmut_2
   reason: json.dumps treats ensure_ascii=None and ensure_ascii=False identically; both keep non-ASCII question names literal in the record text and the response body.
+- mutant: jev_decision_layer.server.x__connect__mutmut_3
+  reason: D13. With PGCONNECT_TIMEOUT unset this drops connect_timeout 10, which changes only how long a hung database is waited for; no test can tell the difference without waiting that long.
+- mutant: jev_decision_layer.server.x__connect__mutmut_9
+  reason: D13. connect_timeout 11 instead of 10 changes only how long a hung database is waited for; no test can tell 10 from 11 without waiting that long.
+- mutant: jev_decision_layer.server.x__connect__mutmut_14
+  reason: D13. Dropping the timeout argument changes only how long a hung database is waited for when PGCONNECT_TIMEOUT is unset; when it is set the argument is already empty.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_56
+  reason: D13. HEALTH_TIMEOUT 5 changes only how long /healthz waits on a hung database; no test can tell it from no limit without waiting that long.
+- mutant: jev_decision_layer.server.x__connect__mutmut_11
+  reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
+- mutant: jev_decision_layer.server.x__connect__mutmut_13
+  reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
+- mutant: jev_decision_layer.server.x__connect__mutmut_16
+  reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
+- mutant: jev_decision_layer.server.x__connect__mutmut_12
+  reason: Equivalent. psycopg's AsyncConnection.connect takes conninfo="" by default, so leaving the empty conninfo out connects from the same environment.
+- mutant: jev_decision_layer.server.x__json__mutmut_12
+  reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_93
+  reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_165
+  reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_376
+  reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_388
+  reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
+- mutant: jev_decision_layer.intake.x__can_encode__mutmut_4
+  reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
+- mutant: jev_decision_layer.server.x__json__mutmut_3
+  reason: Equivalent. json.dumps tests ensure_ascii for truth, and None is false like False, so the bytes are the same.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_59
+  reason: Equivalent. SQL keywords are case-insensitive, so SELECT 1 and select 1 run the same query.
+- mutant: jev_decision_layer.server.xǁSettingsǁfrom_env__mutmut_36
+  reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT containing X, and the decimal check refuses any such value before digits is used.
+- mutant: jev_decision_layer.server.xǁSettingsǁfrom_env__mutmut_47
+  reason: Equivalent. A six-digit port with its leading zeros stripped is at least 100000, which the 1 to 65535 range check refuses either way.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_244
+  reason: Equivalent on the served path. Stripping X as well as 0 differs only for a content-length holding X, and h11 under uvicorn (D1) refuses any content-length that is not all digits before the app sees it.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_278
+  reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_280
+  reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.

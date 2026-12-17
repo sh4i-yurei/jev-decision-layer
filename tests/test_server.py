@@ -3,7 +3,10 @@
 import asyncio
 import json
 import os
+import tempfile
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -19,7 +22,10 @@ KEY = "sk-marker-03b3-example"
 
 
 @asynccontextmanager
-async def running(pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test"):
+async def prepared(
+    pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test"
+):
+    """The app on a migrated database with one caller, before any server runs it."""
     from jev_decision_layer import server
 
     for name in tuple(os.environ):
@@ -33,11 +39,43 @@ async def running(pg_db, monkeypatch, handler, caller_name="tool-one", host="jev
         token = await callers.add(conn, caller_name)
     monkeypatch.setenv("PGUSER", "jev_runtime")
     async with upstream.make_client(httpx.MockTransport(handler)) as upstream_client:
-        app = server.make_app(
-            server.Settings(host, KEY, 8470, "127.0.0.1"), upstream_client
+        yield (
+            server.make_app(
+                server.Settings(host, KEY, 8470, "127.0.0.1"), upstream_client
+            ),
+            token,
         )
+
+
+def recording_response_headers(app, names):
+    """Pass every ASGI message through, keeping each response's header names."""
+
+    async def recorded(scope, receive, send):
+        async def recording_send(message):
+            if message["type"] == "http.response.start":
+                names.extend(name for name, _ in message.get("headers", ()))
+            await send(message)
+
+        await app(scope, receive, recording_send)
+
+    return recorded
+
+
+@asynccontextmanager
+async def running(pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test"):
+    names = []
+    async with prepared(pg_db, monkeypatch, handler, caller_name, host) as (
+        app,
+        token,
+    ):
         instance = uvicorn.Server(
-            uvicorn.Config(app, port=0, http="h11", lifespan="on", log_config=None)
+            uvicorn.Config(
+                recording_response_headers(app, names),
+                port=0,
+                http="h11",
+                lifespan="on",
+                log_config=None,
+            )
         )
         task = asyncio.create_task(instance.serve())
         try:
@@ -49,6 +87,8 @@ async def running(pg_db, monkeypatch, handler, caller_name="tool-one", host="jev
                 base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10
             ) as client:
                 yield client, token
+            # ASGI 3: "Header names must be lowercased" in http.response.start.
+            assert names and names == [name.lower() for name in names], names
         finally:
             instance.should_exit = True
             await asyncio.wait_for(task, 10)
@@ -452,18 +492,18 @@ def test_case_20_settings(monkeypatch):
     for host in (None, ""):
         if host is not None:
             monkeypatch.setenv("JEV_HOST", host)
-        with pytest.raises(SettingsError, match="JEV_HOST"):
+        with pytest.raises(SettingsError, match=r"\bJEV_HOST\b"):
             Settings.from_env()
     monkeypatch.setenv("JEV_HOST", "jev.test")
     for key in ("", "sk-marker é", "sk marker"):
         monkeypatch.setenv("TYPESAFE_API_KEY", key)
-        with pytest.raises(SettingsError, match="TYPESAFE_API_KEY") as exc:
+        with pytest.raises(SettingsError, match=r"\bTYPESAFE_API_KEY\b") as exc:
             Settings.from_env()
         assert key not in str(exc.value) if key else True
     monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
     for port in ("x", "70000", "١"):
         monkeypatch.setenv("JEV_PORT", port)
-        with pytest.raises(SettingsError, match="JEV_PORT"):
+        with pytest.raises(SettingsError, match=r"\bJEV_PORT\b"):
             Settings.from_env()
     monkeypatch.delenv("JEV_PORT")
     settings = Settings.from_env()
@@ -485,11 +525,11 @@ def test_case_20_invalid_port_boundaries(monkeypatch, port):
     monkeypatch.setenv("JEV_HOST", "jev.test")
     monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
     monkeypatch.setenv("JEV_PORT", port)
-    with pytest.raises(SettingsError, match="JEV_PORT"):
+    with pytest.raises(SettingsError, match=r"\bJEV_PORT\b"):
         Settings.from_env()
 
 
-@pytest.mark.parametrize("port", ("1", "65535"))
+@pytest.mark.parametrize("port", ("1", "65535", "008470"))
 def test_case_20_valid_port_boundaries(monkeypatch, port):
     from jev_decision_layer.server import Settings
 
@@ -497,3 +537,206 @@ def test_case_20_valid_port_boundaries(monkeypatch, port):
     monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
     monkeypatch.setenv("JEV_PORT", port)
     assert Settings.from_env().port == int(port)
+
+
+def test_case_20_key_takes_both_ends_of_printable_ascii(monkeypatch):
+    from jev_decision_layer.server import Settings
+
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    key = "!" + KEY + "~"
+    monkeypatch.setenv("TYPESAFE_API_KEY", key)
+    monkeypatch.delenv("JEV_PORT", raising=False)
+    assert Settings.from_env().key == key
+
+
+@pytest.mark.anyio
+async def test_lifespan_scope_completes_startup_and_shutdown():
+    from jev_decision_layer.server import Settings, make_app
+
+    incoming = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+    sent = []
+
+    async def receive():
+        return incoming.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    app = make_app(Settings("jev.test", KEY), object())
+    await asyncio.wait_for(app({"type": "lifespan"}, receive, send), 5)
+    assert sent == [
+        {"type": "lifespan.startup.complete"},
+        {"type": "lifespan.shutdown.complete"},
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method", ("get", "HEAD", "PUT", "XXGETXX"))
+async def test_healthz_answers_405_to_every_method_but_get(monkeypatch, method):
+    from jev_decision_layer import server
+
+    async def no_database():
+        raise AssertionError("database was opened")
+
+    monkeypatch.setattr(server, "_connect", no_database)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        raise AssertionError("body was read")
+
+    app = server.make_app(server.Settings("jev.test", KEY), object())
+    await app(
+        {
+            "type": "http",
+            "path": "/healthz",
+            "method": method,
+            "headers": [(b"host", b"jev.test")],
+        },
+        receive,
+        send,
+    )
+    assert sent[0]["status"] == 405
+    assert (b"allow", b"GET") in sent[0]["headers"]
+    assert json.loads(sent[1]["body"]) == {"error": "method"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("length", ("10000000", "01048577"))
+async def test_declared_length_over_limit_is_refused_before_body(
+    pg_db, monkeypatch, length
+):
+    async with running(pg_db, monkeypatch, lambda _: response()) as (client, token):
+        status, body = await raw_header_request(client, token, length)
+    assert (status, body["refusals"][0]["reason"]) == (413, "too_large")
+    assert [row[2] for row in await rows(pg_db)] == ["refused"]
+
+
+@pytest.mark.anyio
+async def test_cutoffs_header_reaches_the_record(pg_db, monkeypatch):
+    async with running(pg_db, monkeypatch, lambda _: response()) as (client, token):
+        got = await client.post(
+            "/v1/systemone",
+            content=request(),
+            headers={
+                "host": "jev.test",
+                "authorization": "Bearer " + token,
+                "x-jev-cutoffs": '{"sec":[0.8,0.2]}',
+            },
+        )
+    assert got.status_code == 200
+    stored = await rows(pg_db)
+    assert [(row[2], row[4]) for row in stored] == [("answered", True)]
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        cutoffs = await (await conn.execute("select cutoffs from records")).fetchone()
+    assert cutoffs[0]["sec"] == [0.8, 0.2]
+
+
+@pytest.mark.anyio
+async def test_body_messages_may_leave_out_their_optional_keys(pg_db, monkeypatch):
+    # ASGI 3 http.request: body defaults to b"" and more_body to False.
+    async with prepared(pg_db, monkeypatch, lambda _: response()) as (app, token):
+        incoming = [
+            {"type": "http.request", "more_body": True},
+            {"type": "http.request", "body": request()},
+        ]
+        sent = []
+
+        async def receive():
+            if not incoming:
+                raise AssertionError("read past the last body message")
+            return incoming.pop(0)
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "path": "/v1/systemone",
+            "method": "POST",
+            "headers": [
+                (b"host", b"jev.test"),
+                (b"authorization", ("Bearer " + token).encode()),
+            ],
+        }
+        await asyncio.wait_for(app(scope, receive, send), 10)
+    assert sent[0]["status"] == 200
+    assert sent[1]["body"] == GOOD
+    assert [row[2] for row in await rows(pg_db)] == ["answered"]
+
+
+@pytest.mark.anyio
+async def test_refusal_keeps_non_ascii_literal(pg_db, monkeypatch):
+    questions = json.loads(request())["questions"]
+    questions["séc"] = 5
+    async with running(pg_db, monkeypatch, lambda _: response()) as (client, token):
+        got = await client.post(
+            "/v1/systemone",
+            content=request(questions=questions),
+            headers={"host": "jev.test", "authorization": "Bearer " + token},
+        )
+    assert got.status_code == 422
+    assert got.json()["refusals"][0]["question"] == "séc"
+    assert '"question":"séc"'.encode("utf-8") in got.content
+    assert b"\\u" not in got.content
+
+
+@pytest.mark.anyio
+async def test_received_at_is_utc_whatever_the_local_zone(pg_db, monkeypatch):
+    before = datetime.now(timezone.utc)
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "Pacific/Kiritimati"
+    time.tzset()
+    try:
+        async with running(pg_db, monkeypatch, lambda _: response()) as (
+            client,
+            token,
+        ):
+            monkeypatch.setenv("PGTZ", "UTC")
+            got = await client.post(
+                "/v1/systemone",
+                content=request(),
+                headers={"host": "jev.test", "authorization": "Bearer " + token},
+            )
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+    after = datetime.now(timezone.utc)
+    assert got.status_code == 200
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        stored = await (await conn.execute("select received_at from records")).fetchone()
+    assert before <= stored[0] <= after
+
+
+@pytest.mark.anyio
+async def test_pgconnect_timeout_bounds_a_hung_database(pg_db, monkeypatch):
+    # D11: connect_timeout 10 is passed only when PGCONNECT_TIMEOUT is unset.
+    async def hold(reader, writer):
+        await reader.read()
+        writer.close()
+
+    with tempfile.TemporaryDirectory(prefix="jev-hung-") as hung:
+        listener = await asyncio.start_unix_server(hold, f"{hung}/.s.PGSQL.5432")
+        try:
+            async with running(pg_db, monkeypatch, lambda _: response()) as (
+                client,
+                token,
+            ):
+                monkeypatch.setenv("PGHOST", hung)
+                monkeypatch.setenv("PGPORT", "5432")
+                monkeypatch.setenv("PGCONNECT_TIMEOUT", "2")
+                got = await client.post(
+                    "/v1/systemone",
+                    content=request(),
+                    headers={"host": "jev.test", "authorization": "Bearer " + token},
+                    timeout=6,
+                )
+                assert (got.status_code, got.json()) == (503, {"error": "database"})
+        finally:
+            listener.close()
+    assert await rows(pg_db) == []
