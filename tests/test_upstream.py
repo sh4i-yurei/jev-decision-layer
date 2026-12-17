@@ -4,6 +4,7 @@ import asyncio
 import gzip
 import json
 import threading
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,7 +61,9 @@ async def test_answered_path_and_exact_request():
         seen.append(request)
         return response()
 
+    before = time.monotonic()
     result, body = await run(handler)
+    elapsed = time.monotonic() - before
     assert len(seen) == 1
     request = seen[0]
     assert (request.method, str(request.url), request.content) == (
@@ -105,14 +108,14 @@ async def test_answered_path_and_exact_request():
     assert len(result.attempts) == 1
     attempt = result.attempts[0]
     assert attempt.started_at.tzinfo is timezone.utc
-    assert attempt.seconds >= 0
+    assert 0 <= attempt.seconds <= elapsed
     assert (attempt.status, attempt.error) == (200, None)
     assert KEY not in repr(result)
-    assert KEY not in repr(
-        result.to_record(
-            "test-caller", datetime.now(timezone.utc), router_set(), False, body, 0
-        )
+    record = result.to_record(
+        "test-caller", datetime.now(timezone.utc), router_set(), True, body, 3
     )
+    assert (record.cutoffs_named, record.replacements) == (True, 3)
+    assert KEY not in repr(record)
 
 
 @pytest.mark.anyio
@@ -133,6 +136,7 @@ async def test_unknown_model_and_other_400s(body, headers, outcome, error):
         body.decode("utf-8"),
     )
     assert result.answers is None
+    assert result.model_answered is None
     assert result.attempts[0].status == 400
     assert KEY not in repr(result)
     assert KEY not in repr(
@@ -144,6 +148,31 @@ async def test_unknown_model_and_other_400s(body, headers, outcome, error):
             request_body,
             0,
         )
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "status,body,error",
+    [
+        (500, GOOD, "upstream status 500"),
+        (500, UNKNOWN, "upstream status 500"),
+        (200, UNKNOWN, "reply check: model"),
+    ],
+)
+async def test_nonanswer_status_does_not_keep_usage_or_retire_model(
+    status, body, error
+):
+    result, _ = await run(lambda request: response(status, body))
+    assert (result.outcome, result.error, result.model_answered) == (
+        "error",
+        error,
+        None,
+    )
+    assert (result.input_tokens, result.output_tokens, result.cost_usd) == (
+        None,
+        None,
+        None,
     )
 
 
