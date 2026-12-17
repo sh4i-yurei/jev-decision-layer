@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -880,6 +880,64 @@ def accepted_request():
     return body, accepted.body, accepted.questions.version
 
 
+@contextmanager
+def local_zone(name):
+    """Run the block with the process's local time zone set to `name`."""
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = name
+    time.tzset()
+    try:
+        yield
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
+
+
+async def attempt_times(pg_db, record_id):
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        return await (
+            await conn.execute(
+                "select started_at,seconds from attempts where record_id=%s order by n",
+                (record_id,),
+            )
+        ).fetchall()
+
+
+def held_writes(monkeypatch):
+    """Hold every record write until `release` is set; `began` marks the first."""
+    from jev_decision_layer import server as app_module
+
+    began, release = asyncio.Event(), asyncio.Event()
+    original = app_module.decisions.write
+
+    async def held_write(conn, record):
+        began.set()
+        await release.wait()
+        return await original(conn, record)
+
+    monkeypatch.setattr(app_module.decisions, "write", held_write)
+    return began, release
+
+
+def slow_writes(monkeypatch, seconds):
+    """Delay every record write by `seconds`; the returned event marks the first."""
+    from jev_decision_layer import server as app_module
+
+    began = asyncio.Event()
+    original = app_module.decisions.write
+
+    async def slow_write(conn, record):
+        began.set()
+        await asyncio.sleep(seconds)
+        return await original(conn, record)
+
+    monkeypatch.setattr(app_module.decisions, "write", slow_write)
+    return began
+
+
 @pytest.mark.anyio
 async def test_case_21_caller_leaves_mid_forward(pg_db, monkeypatch):
     hang = Hanging()
@@ -1059,6 +1117,9 @@ async def test_case_24b_finished_answer_survives_a_stop(pg_db, monkeypatch):
             await hang_up(writer)
             stored = await stored_rows(pg_db, 1)
     assert [row[2] for row in stored] == ["answered"]
+    # Requirement 4: built exactly as the normal path builds it, which stores
+    # no replacements.
+    assert stored[0][5] == 0
     assert (status, answer) == (200, GOOD)
     assert headers["x-jev-record-id"] == str(stored[0][0])
     forwarded = state["forwarded"]
@@ -1175,3 +1236,153 @@ def test_case_28_grace_setting(monkeypatch):
         with pytest.raises(SettingsError, match=r"\bJEV_GRACE_SECONDS\b") as exc:
             Settings.from_env()
         assert value not in str(exc.value) if value else True
+
+
+def hang_up_messages(where, body):
+    """The ASGI messages of a caller who leaves mid-body or mid-forward."""
+    if where == "mid-body":
+        first = {"type": "http.request", "body": body[:10], "more_body": True}
+    else:
+        first = {"type": "http.request", "body": body, "more_body": False}
+    return [first, {"type": "http.disconnect"}]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("where", ["mid-body", "mid-forward"])
+async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
+    pg_db, monkeypatch, where
+):
+    # Requirements 2 and 3: a caller who leaves is sent nothing, even when a
+    # stop cancels the handler while the abandoned record is still being
+    # written. uvicorn drops a send to a closed connection without a trace, so
+    # the case drives the app as an ASGI server would and records every send.
+    began, release = held_writes(monkeypatch)
+    body, _, _ = accepted_request()
+    incoming = iter(hang_up_messages(where, body))
+    sent = []
+
+    async def receive():
+        return next(incoming)
+
+    async def send(message):
+        sent.append(message)
+
+    async with prepared(pg_db, monkeypatch, Hanging()) as (app, token):
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/systemone",
+            "headers": [
+                (b"host", b"jev.test"),
+                (b"authorization", f"Bearer {token}".encode()),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+        handler = asyncio.create_task(app(scope, receive, send))
+        await settled(began)
+        handler.cancel()
+        release.set()
+        await asyncio.wait([handler], timeout=10)
+        assert handler.cancelled()
+        stored = await stored_rows(pg_db, 1)
+    assert sent == []
+    assert [(row[2], row[7]) for row in stored] == [
+        ("abandoned", "caller disconnected")
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("where", ["mid-body", "mid-forward"])
+async def test_each_hang_up_counts_once_and_logs_no_error(
+    pg_db, monkeypatch, caplog, where
+):
+    # Requirements 2, 3 and 6: every caller who leaves adds one to the count
+    # /healthz reports, and leaving is an ordinary end, not an application error.
+    hang = Hanging()
+    body, _, _ = accepted_request()
+    async with prepared(pg_db, monkeypatch, hang) as (app, token):
+        async with served(app, grace=1) as server:
+            for count in (1, 2):
+                hang.started.clear()
+                if where == "mid-body":
+                    _, writer = await open_raw(server.port, token, len(body), body[:10])
+                else:
+                    _, writer = await open_raw(server.port, token, len(body), body)
+                    await settled(hang.started)
+                await hang_up(writer)
+                await stored_rows(pg_db, count)
+            assert await health(server.port) == (200, {"status": "ok", "abandoned": 2})
+    assert [(row[2], row[7]) for row in await rows(pg_db)] == [
+        ("abandoned", "caller disconnected")
+    ] * 2
+    assert "Exception in ASGI application" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_abandoned_attempt_records_its_real_start_and_duration(
+    pg_db, monkeypatch
+):
+    hang = Hanging()
+    body, _, _ = accepted_request()
+    before = datetime.now(timezone.utc)
+    with local_zone("Pacific/Kiritimati"):
+        async with prepared(pg_db, monkeypatch, hang) as (app, token):
+            monkeypatch.setenv("PGTZ", "UTC")
+            async with served(app, grace=1) as server:
+                _, writer = await open_raw(server.port, token, len(body), body)
+                await settled(hang.started)
+                await hang_up(writer)
+                stored = await stored_rows(pg_db, 1)
+    after = datetime.now(timezone.utc)
+    assert [row[2] for row in stored] == ["abandoned"]
+    ((started_at, seconds),) = await attempt_times(pg_db, stored[0][0])
+    assert before <= started_at <= after
+    assert 0 <= seconds <= (after - before).total_seconds()
+
+
+@pytest.mark.anyio
+async def test_stopped_attempt_records_its_real_start_and_duration(pg_db, monkeypatch):
+    hang = Hanging()
+    body, _, _ = accepted_request()
+    before = datetime.now(timezone.utc)
+    with local_zone("Pacific/Kiritimati"):
+        async with prepared(pg_db, monkeypatch, hang) as (app, token):
+            monkeypatch.setenv("PGTZ", "UTC")
+            async with served(app, grace=1) as server:
+                _, writer = await open_raw(server.port, token, len(body), body)
+                await settled(hang.started)
+                await stop(server)
+                stored = await rows(pg_db)
+                await hang_up(writer)
+    after = datetime.now(timezone.utc)
+    assert [(row[2], row[7]) for row in stored] == [("error", "server stopping")]
+    ((started_at, seconds),) = await attempt_times(pg_db, stored[0][0])
+    assert before <= started_at <= after
+    assert 0 <= seconds <= (after - before).total_seconds()
+
+
+@pytest.mark.anyio
+async def test_case_24_refusal_survives_a_stop(pg_db, monkeypatch):
+    # Requirement 4: a refusal whose record is still being written when the
+    # stop comes is answered as the normal path answers it.
+    began = slow_writes(monkeypatch, 2)
+    questions = json.loads(request())["questions"]
+    questions["séc"] = 5
+    body = request(questions=questions)
+    refused = intake.check_body(body, None)
+    assert isinstance(refused, intake.Refused)
+    async with prepared(pg_db, monkeypatch, lambda _: response()) as (app, token):
+        async with served(app, grace=1) as server:
+            reader, writer = await open_raw(server.port, token, len(body), body)
+            await settled(began)
+            await stop(server)
+            stored = await rows(pg_db)
+            status, headers, answer = await read_answer(reader)
+            await hang_up(writer)
+    assert [row[2] for row in stored] == ["refused"]
+    record_id = stored[0][0]
+    assert (status, json.loads(answer)) == (
+        refused.status,
+        json.loads(refused.response_body()) | {"record_id": record_id},
+    )
+    assert headers["x-jev-record-id"] == str(record_id)

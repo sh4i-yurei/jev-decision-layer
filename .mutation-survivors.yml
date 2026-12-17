@@ -214,3 +214,7 @@
   reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
 - mutant: jev_decision_layer.server.x_make_app__mutmut_336
   reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_51
+  reason: Equivalent. Discarding None leaves each finished request task in the set the drain waits on, and asyncio.wait returns at once for tasks already done, so the drain ends at the same moment and every reply, record and count is the same; only the set's memory grows.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_256
+  reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
