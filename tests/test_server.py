@@ -19,7 +19,7 @@ KEY = "sk-marker-03b3-example"
 
 
 @asynccontextmanager
-async def running(pg_db, monkeypatch, handler, caller_name="tool-one"):
+async def running(pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test"):
     from jev_decision_layer import server
 
     for name in tuple(os.environ):
@@ -34,7 +34,7 @@ async def running(pg_db, monkeypatch, handler, caller_name="tool-one"):
     monkeypatch.setenv("PGUSER", "jev_runtime")
     async with upstream.make_client(httpx.MockTransport(handler)) as upstream_client:
         app = server.make_app(
-            server.Settings("jev.test", KEY, 8470, "127.0.0.1"), upstream_client
+            server.Settings(host, KEY, 8470, "127.0.0.1"), upstream_client
         )
         instance = uvicorn.Server(
             uvicorn.Config(app, port=0, http="h11", lifespan="on", log_config=None)
@@ -63,7 +63,7 @@ async def rows(pg_db):
         ).fetchall()
 
 
-async def raw_header_request(client, token, length):
+async def raw_header_request(client, token, length, request_body=b""):
     reader, writer = await asyncio.open_connection("127.0.0.1", client.base_url.port)
     wire = (
         "POST /v1/systemone HTTP/1.1\r\n"
@@ -71,7 +71,7 @@ async def raw_header_request(client, token, length):
         f"Authorization: Bearer {token}\r\n"
         f"Content-Length: {length}\r\n\r\n"
     )
-    writer.write(wire.encode())
+    writer.write(wire.encode() + request_body)
     await writer.drain()
     try:
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
@@ -221,6 +221,35 @@ async def test_missing_host_is_refused_before_database(monkeypatch):
     assert sent[0]["status"] == 421
     assert json.loads(sent[1]["body"]) == {"error": "host"}
 
+    sent.clear()
+    await app(
+        {
+            "type": "http",
+            "path": "/v1/systemone",
+            "method": "POST",
+            "headers": [(b"host", b"jev.test"), (b"host", b"jev.test")],
+        },
+        receive,
+        send,
+    )
+    assert sent[0]["status"] == 421
+    assert json.loads(sent[1]["body"]) == {"error": "host"}
+
+
+@pytest.mark.anyio
+async def test_uppercase_configured_host_matches_lowercase_request(pg_db, monkeypatch):
+    async with running(pg_db, monkeypatch, lambda _: response(), host="JEV.TEST") as (
+        client,
+        token,
+    ):
+        got = await client.post(
+            "/v1/systemone",
+            content=request(),
+            headers={"host": "jev.test", "authorization": "Bearer " + token},
+        )
+    assert got.status_code == 200
+    assert (await rows(pg_db))[0][2] == "answered"
+
 
 @pytest.mark.anyio
 async def test_case_16_refusals_and_body_limit(pg_db, monkeypatch):
@@ -247,6 +276,7 @@ async def test_case_16_refusals_and_body_limit(pg_db, monkeypatch):
             assert got.status_code == status
             assert got.json()["refusals"][0]["reason"] == reason
             assert got.json()["record_id"] == int(got.headers["x-jev-record-id"])
+            assert list(got.json())[-1] == "record_id"
             got.content.decode("utf-8")
             assert got.headers["content-type"] == "application/json"
             assert int(got.headers["content-length"]) == len(got.content)
@@ -274,6 +304,25 @@ async def test_case_16_refusals_and_body_limit(pg_db, monkeypatch):
         ).fetchall()
     assert empty_fields == [(None, None)] * len(stored)
     assert seen == []
+
+
+@pytest.mark.anyio
+async def test_leading_zero_declared_length_is_numeric(pg_db, monkeypatch):
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return response()
+
+    async with running(pg_db, monkeypatch, handler) as (client, token):
+        body = request()
+        status, reply = await raw_header_request(
+            client, token, f"00000{len(body)}", body
+        )
+    assert status == 200
+    assert reply == json.loads(GOOD)
+    assert len(seen) == 1
+    assert len(await rows(pg_db)) == 1
 
 
 @pytest.mark.anyio
@@ -334,6 +383,34 @@ async def test_case_18_write_failure_returns_only_log_error(pg_db, monkeypatch, 
 
 
 @pytest.mark.anyio
+async def test_case_18_non_database_write_failure_is_log_error(
+    pg_db, monkeypatch, capsys
+):
+    from jev_decision_layer import server
+
+    async def broken_write(conn, record):
+        raise ValueError("sensitive record detail")
+
+    monkeypatch.setattr(server.decisions, "write", broken_write)
+    async with running(pg_db, monkeypatch, lambda _: response()) as (client, token):
+        try:
+            got = await client.post(
+                "/v1/systemone",
+                content=request(),
+                headers={"host": "jev.test", "authorization": "Bearer " + token},
+            )
+        except httpx.RemoteProtocolError:
+            pytest.fail("a record write exception escaped without a log response")
+    assert (got.status_code, got.content) == (500, b'{"error":"log"}')
+    assert "x-jev-record-id" not in got.headers
+    assert await rows(pg_db) == []
+    err = capsys.readouterr().err
+    assert "jev: record write failed: ValueError\n" in err
+    assert "sensitive record detail" not in err
+    assert KEY not in err and token not in err
+
+
+@pytest.mark.anyio
 async def test_case_19_health_and_database_failure(pg_db, monkeypatch):
     async with running(pg_db, monkeypatch, lambda _: response()) as (client, token):
         healthy = await client.get("/healthz", headers={"host": "127.0.0.1:8470"})
@@ -341,6 +418,12 @@ async def test_case_19_health_and_database_failure(pg_db, monkeypatch):
             200,
             {"status": "ok", "abandoned": 0},
         )
+        wrong_method = await client.post("/healthz", headers={"host": "jev.test"})
+        assert (wrong_method.status_code, wrong_method.json()) == (
+            405,
+            {"error": "method"},
+        )
+        assert wrong_method.headers["allow"] == "GET"
         origin = await client.get("/healthz", headers={"origin": "x"})
         assert (origin.status_code, origin.json()) == (403, {"error": "origin"})
         monkeypatch.setenv("PGPORT", "1")
@@ -393,3 +476,24 @@ def test_case_20_settings(monkeypatch):
     monkeypatch.setenv("JEV_PORT", "9000")
     monkeypatch.setenv("JEV_BIND", "0.0.0.0")
     assert (Settings.from_env().port, Settings.from_env().bind) == (9000, "0.0.0.0")
+
+
+@pytest.mark.parametrize("port", ("0", "65536", "100000"))
+def test_case_20_invalid_port_boundaries(monkeypatch, port):
+    from jev_decision_layer.server import Settings, SettingsError
+
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    monkeypatch.setenv("JEV_PORT", port)
+    with pytest.raises(SettingsError, match="JEV_PORT"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("port", ("1", "65535"))
+def test_case_20_valid_port_boundaries(monkeypatch, port):
+    from jev_decision_layer.server import Settings
+
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    monkeypatch.setenv("JEV_PORT", port)
+    assert Settings.from_env().port == int(port)

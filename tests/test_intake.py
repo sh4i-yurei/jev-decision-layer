@@ -56,10 +56,14 @@ def test_case_22_lone_surrogate_never_enters_refusal_text():
             [(b"x-jev-cutoffs", json.dumps({"\ud800q": [0.8, 0.2]}).encode())]
         ),
         intake.check_body(request(state="\ud800"), None),
+        intake.check_body(request(model="jev-latest", state="\ud800"), None),
+        intake.check_body(request(extra=1, state="\ud800"), None),
     )
     assert rows[0] == intake.Refused(422, (request_refusal("json"),))
     assert rows[1] == intake.Refused(422, (bad_cutoffs(),))
     assert rows[2] == intake.Refused(422, (request_refusal("json"),))
+    assert rows[3] == intake.Refused(422, (request_refusal("json"),))
+    assert rows[4] == intake.Refused(422, (request_refusal("json"),))
     for refused in rows:
         refused.record_text().encode("utf-8")
         refused.response_body().encode("utf-8")
