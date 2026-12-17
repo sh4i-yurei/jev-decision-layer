@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -16,11 +17,24 @@ from . import callers, decisions, intake, pin, upstream
 
 BODY_LIMIT = 1048576
 HEALTH_TIMEOUT = 5
+DRAIN_SECONDS = 10
 _PATH = urlsplit(pin.ENDPOINT).path
 
 
 class SettingsError(ValueError):
     """A missing or invalid environment setting."""
+
+
+def _number(name, default, low, high):
+    raw = os.environ.get(name, default)
+    digits = raw.lstrip("0") or "0"
+    if (
+        not re.fullmatch(r"[0-9]+", raw)
+        or len(digits) > 5
+        or not low <= int(digits) <= high
+    ):
+        raise SettingsError(name)
+    return int(digits)
 
 
 @dataclass(frozen=True)
@@ -29,6 +43,7 @@ class Settings:
     key: str = field(repr=False)
     port: int = 8470
     bind: str = "127.0.0.1"
+    grace: int = 5
 
     @classmethod
     def from_env(cls):
@@ -38,15 +53,10 @@ class Settings:
         key = os.environ.get("TYPESAFE_API_KEY")
         if not key or any(not "!" <= char <= "~" for char in key):
             raise SettingsError("TYPESAFE_API_KEY")
-        raw_port = os.environ.get("JEV_PORT", "8470")
-        digits = raw_port.lstrip("0") or "0"
-        if (
-            not re.fullmatch(r"[0-9]+", raw_port)
-            or len(digits) > 5
-            or not 1 <= int(digits) <= 65535
-        ):
-            raise SettingsError("JEV_PORT")
-        return cls(host, key, int(digits), os.environ.get("JEV_BIND", "127.0.0.1"))
+        port = _number("JEV_PORT", "8470", 1, 65535)
+        bind = os.environ.get("JEV_BIND", "127.0.0.1")
+        grace = _number("JEV_GRACE_SECONDS", "5", 1, 15)
+        return cls(host, key, port, bind, grace)
 
 
 async def _connect():
@@ -72,17 +82,92 @@ def _host(value):
     return re.sub(r":\d+$", "", value.lower()).removesuffix(".")
 
 
+async def _write(record):
+    try:
+        async with await _connect() as conn:
+            return await decisions.write(conn, record)
+    except Exception as exc:
+        print(f"jev: record write failed: {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
+async def _respond(send, record, record_id, result):
+    if record_id is None:
+        return await _answer(send, 500, _json({"error": "log"}))
+    extra = [(b"x-jev-record-id", str(record_id).encode())]
+    if record.outcome == "refused":
+        response = json.loads(result.response_body())
+        response["record_id"] = record_id
+        return await _answer(send, result.status, _json(response), extra)
+    if record.outcome == "answered":
+        extra.append((b"x-typesafe-request-id", record.request_id.encode("latin-1")))
+        return await _answer(send, 200, record.raw_reply.encode("utf-8"), extra)
+    if record.outcome == "model_retired":
+        return await _answer(
+            send,
+            410,
+            _json({"error": "model_retired", "model": pin.MODEL, "record_id": record_id}),
+            extra,
+        )
+    if record.outcome == "error" and record.error == "server stopping":
+        return await _answer(
+            send,
+            503,
+            _json({"error": "server stopping", "record_id": record_id}),
+            extra,
+        )
+    return await _answer(
+        send, 502, _json({"error": record.error, "record_id": record_id}), extra
+    )
+
+
 def make_app(settings, client):
+    abandoned = 0
+    requests = set()
+    writes = set()
+
+    def spawn(record):
+        task = asyncio.create_task(_write(record))
+        writes.add(task)
+        task.add_done_callback(writes.discard)
+        return task
+
+    async def lifespan(receive, send):
+        while True:
+            message = await receive()
+            if message["type"] == "lifespan.startup":
+                await send({"type": "lifespan.startup.complete"})
+            else:
+                await drain()
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+
+    async def drain():
+        try:
+            async with asyncio.timeout(DRAIN_SECONDS):
+                if requests:
+                    await asyncio.wait(requests)
+                if writes:
+                    await asyncio.wait(writes)
+        except TimeoutError:
+            if writes:
+                print(
+                    f"jev: record writes unfinished at shutdown: {len(writes)}",
+                    file=sys.stderr,
+                )
+
     async def app(scope, receive, send):
         if scope["type"] == "lifespan":
-            while True:
-                message = await receive()
-                if message["type"] == "lifespan.startup":
-                    await send({"type": "lifespan.startup.complete"})
-                else:
-                    await send({"type": "lifespan.shutdown.complete"})
-                    return
+            return await lifespan(receive, send)
+        task = asyncio.current_task()
+        requests.add(task)
+        try:
+            return await handle(scope, receive, send)
+        finally:
+            requests.discard(task)
 
+    async def handle(scope, receive, send):
+        nonlocal abandoned
         received_at = datetime.now(timezone.utc)
         headers = scope["headers"]
         if any(name == b"origin" for name, _ in headers):
@@ -96,9 +181,11 @@ def make_app(settings, client):
                         await conn.execute("select 1")
             except (psycopg.Error, OSError, TimeoutError):
                 return await _answer(
-                    send, 503, _json({"status": "database", "abandoned": 0})
+                    send, 503, _json({"status": "database", "abandoned": abandoned})
                 )
-            return await _answer(send, 200, _json({"status": "ok", "abandoned": 0}))
+            return await _answer(
+                send, 200, _json({"status": "ok", "abandoned": abandoned})
+            )
 
         hosts = [value.decode("latin-1") for name, value in headers if name == b"host"]
         if len(hosts) != 1 or _host(hosts[0]) != settings.host.lower():
@@ -138,79 +225,144 @@ def make_app(settings, client):
                 ((b"www-authenticate", b"Bearer"),),
             )
 
-        checked = intake.check_headers(headers)
-        if isinstance(checked, intake.Refused):
-            result = checked
-        elif any(
-            name == b"content-length"
-            and (
-                len(value.lstrip(b"0")) > 7
-                or (len(value.lstrip(b"0")) == 7 and value.lstrip(b"0") > b"1048576")
-            )
-            for name, value in headers
-        ):
-            result = intake.request_refusal(413, "too_large")
-        else:
-            body = bytearray()
-            while True:
-                message = await receive()
-                body.extend(message.get("body", b""))
-                if len(body) > BODY_LIMIT:
-                    result = intake.request_refusal(413, "too_large")
-                    break
-                if not message.get("more_body", False):
-                    result = intake.check_body(bytes(body), checked)
-                    break
-
-        if isinstance(result, intake.Refused):
-            record = decisions.Record(
-                caller, "refused", received_at, refusal=result.record_text()
-            )
-        else:
-            forwarded = await upstream.forward(
-                client, settings.key, result.body, result.questions
-            )
-            record = forwarded.to_record(
-                caller,
-                received_at,
-                result.questions,
-                result.cutoffs_named,
-                result.body,
-                0,
-            )
-
+        result = forward = watch = write = None
+        left = False
         try:
-            async with await _connect() as conn:
-                record_id = await decisions.write(conn, record)
-        except Exception as exc:
-            print(f"jev: record write failed: {type(exc).__name__}", file=sys.stderr)
-            return await _answer(send, 500, _json({"error": "log"}))
+            checked = intake.check_headers(headers)
+            if isinstance(checked, intake.Refused):
+                result = checked
+            elif any(
+                name == b"content-length"
+                and (
+                    len(value.lstrip(b"0")) > 7
+                    or (
+                        len(value.lstrip(b"0")) == 7
+                        and value.lstrip(b"0") > b"1048576"
+                    )
+                )
+                for name, value in headers
+            ):
+                result = intake.request_refusal(413, "too_large")
+            else:
+                body = bytearray()
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        left = True
+                        abandoned += 1
+                        record = decisions.Record(
+                            caller,
+                            "abandoned",
+                            received_at,
+                            error="caller disconnected",
+                        )
+                        write = spawn(record)
+                        await asyncio.shield(write)
+                        return
+                    body.extend(message.get("body", b""))
+                    if len(body) > BODY_LIMIT:
+                        result = intake.request_refusal(413, "too_large")
+                        break
+                    if not message.get("more_body", False):
+                        result = intake.check_body(bytes(body), checked)
+                        break
 
-        extra = [(b"x-jev-record-id", str(record_id).encode())]
-        if record.outcome == "refused":
-            response = json.loads(result.response_body())
-            response["record_id"] = record_id
-            return await _answer(send, result.status, _json(response), extra)
-        if record.outcome == "answered":
-            extra.append(
-                (b"x-typesafe-request-id", record.request_id.encode("latin-1"))
-            )
-            return await _answer(send, 200, record.raw_reply.encode("utf-8"), extra)
-        if record.outcome == "model_retired":
-            return await _answer(
-                send,
-                410,
-                _json(
-                    {
-                        "error": "model_retired",
-                        "model": pin.MODEL,
-                        "record_id": record_id,
-                    }
-                ),
-                extra,
-            )
-        return await _answer(
-            send, 502, _json({"error": record.error, "record_id": record_id}), extra
-        )
+            if isinstance(result, intake.Refused):
+                record = decisions.Record(
+                    caller, "refused", received_at, refusal=result.record_text()
+                )
+            else:
+                started_at = datetime.now(timezone.utc)
+                start = time.monotonic()
+                forward = asyncio.create_task(
+                    upstream.forward(
+                        client, settings.key, result.body, result.questions
+                    )
+                )
+                watch = asyncio.create_task(receive())
+                await asyncio.wait(
+                    {forward, watch}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if not forward.done():
+                    left = True
+                    forward.cancel()
+                    await asyncio.wait([forward])
+                    abandoned += 1
+                    record = decisions.Record(
+                        caller,
+                        "abandoned",
+                        received_at,
+                        result.questions,
+                        result.cutoffs_named,
+                        result.body,
+                        model_sent=pin.MODEL,
+                        error="caller disconnected",
+                        attempts=(
+                            decisions.Attempt(
+                                started_at,
+                                time.monotonic() - start,
+                                None,
+                                "caller disconnected",
+                            ),
+                        ),
+                    )
+                    write = spawn(record)
+                    await asyncio.shield(write)
+                    return
+                watch.cancel()
+                record = forward.result().to_record(
+                    caller,
+                    received_at,
+                    result.questions,
+                    result.cutoffs_named,
+                    result.body,
+                    0,
+                )
+            write = spawn(record)
+            record_id = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            if write is None:
+                if forward is None:
+                    record = decisions.Record(
+                        caller, "error", received_at, error="server stopping"
+                    )
+                elif forward.done() and not forward.cancelled():
+                    watch.cancel()
+                    record = forward.result().to_record(
+                        caller,
+                        received_at,
+                        result.questions,
+                        result.cutoffs_named,
+                        result.body,
+                        0,
+                    )
+                else:
+                    watch.cancel()
+                    forward.cancel()
+                    await asyncio.wait([forward])
+                    record = decisions.Record(
+                        caller,
+                        "error",
+                        received_at,
+                        result.questions,
+                        result.cutoffs_named,
+                        result.body,
+                        model_sent=pin.MODEL,
+                        error="server stopping",
+                        attempts=(
+                            decisions.Attempt(
+                                started_at,
+                                time.monotonic() - start,
+                                None,
+                                "server stopping",
+                            ),
+                        ),
+                    )
+                write = spawn(record)
+            record_id = await asyncio.shield(write)
+            if not left:
+                await _respond(send, record, record_id, result)
+            raise
+        return await _respond(send, record, record_id, result)
 
     return app

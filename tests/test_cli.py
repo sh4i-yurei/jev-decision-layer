@@ -1,23 +1,38 @@
 """Slice 02c command behavior against local PostgreSQL servers."""
 
+import asyncio
+import json
+import logging
 import os
 import socket
 import subprocess
 import sys
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
+import httpx
 import psycopg
 import pytest
+import uvicorn
 
 import pg_archive
 from conftest import fresh_database, role_conn
-from jev_decision_layer import schema
+from jev_decision_layer import callers, schema
 from jev_decision_layer.decisions import write
 from test_decisions import answered
+from test_server import (
+    Hanging,
+    accepted_request,
+    hang_up,
+    open_raw,
+    read_answer,
+    rows,
+)
 
 
 def command(argv):
@@ -329,7 +344,7 @@ def test_case_8_usage(monkeypatch, capsys):
     help_text = capsys.readouterr().out
     for name in ("migrate", "check-schema", "purge"):
         assert name in help_text
-    assert "label" not in help_text and "serve" not in help_text
+    assert "label" not in help_text and "serve" in help_text
     assert help_text.startswith("usage: jev ")
 
 
@@ -383,3 +398,219 @@ async def test_case_9_installed_script(cli_env):
     assert result.returncode == 0
     assert result.stdout == "schema current at version 3\n"
     assert result.stderr == ""
+
+
+def exit_status(argv):
+    """The command's exit status, whether it returns it or argparse exits with it."""
+    try:
+        return command(argv)
+    except SystemExit as exc:
+        return exc.code
+
+
+async def run_status(argv):
+    return await anyio.to_thread.run_sync(exit_status, argv)
+
+
+@pytest.fixture
+def serve_env(cli_env, monkeypatch):
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4-example")
+    for name in ("JEV_PORT", "JEV_BIND", "JEV_GRACE_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    return cli_env
+
+
+@pytest.fixture
+def constructed(monkeypatch):
+    """Every uvicorn.Server built while the test runs."""
+    built = []
+    real = uvicorn.Server
+
+    class Recording(real):
+        def __init__(self, config):
+            super().__init__(config)
+            built.append(self)
+
+    monkeypatch.setattr(uvicorn, "Server", Recording)
+    return built
+
+
+@pytest.mark.anyio
+async def test_case_25_serve_refuses_before_it_binds(
+    serve_env, monkeypatch, capsys, constructed
+):
+    with monkeypatch.context() as unreachable:
+        unreachable.delenv("JEV_HOST")
+        unreachable.setenv("PGPORT", "1")
+        assert await run_status(["serve"]) == 2
+        output(capsys, "", "jev: setting JEV_HOST is missing or invalid\n")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4 x")
+    assert await run_status(["serve"]) == 2
+    output(capsys, "", "jev: setting TYPESAFE_API_KEY is missing or invalid\n")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4-example")
+    for grace in ("0", "16", "x"):
+        monkeypatch.setenv("JEV_GRACE_SECONDS", grace)
+        assert await run_status(["serve"]) == 2
+        output(capsys, "", "jev: setting JEV_GRACE_SECONDS is missing or invalid\n")
+    monkeypatch.delenv("JEV_GRACE_SECONDS")
+    async with await role_conn(serve_env, "jev_migrate") as conn:
+        assert await schema.migrate(conn, schema.load_migrations()[:2]) == 2
+    assert await run_status(["serve"]) == 4
+    output(capsys, "", "jev: schema behind: 3\n")
+    assert constructed == []
+
+
+
+
+def free_port():
+    """A port free on every IPv4 address when probed, so a refused connect means
+    nothing is listening there rather than that something else holds the port."""
+    with socket.socket() as probe:
+        probe.bind(("0.0.0.0", 0))
+        return probe.getsockname()[1]
+
+
+async def runtime_connections(pg_db):
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        found = await (
+            await conn.execute(
+                "select count(*) from pg_stat_activity where usename='jev_runtime' and datname=%s",
+                (pg_db["dbname"],),
+            )
+        ).fetchone()
+    return found[0]
+
+
+@asynccontextmanager
+async def jev_serve(monkeypatch, constructed):
+    """`jev serve` running in a thread, yielding its task and port once it has started.
+
+    The free port is found by binding port 0 and closing the socket, which leaves a
+    small race, so a failed bind is retried once with a new port. uvicorn's default log
+    config replaces the handlers of its three loggers for the rest of the process, so
+    they are saved first and restored on the way out, and a server still running then
+    is stopped.
+    """
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = {
+        name: (
+            list(logging.getLogger(name).handlers),
+            logging.getLogger(name).level,
+            logging.getLogger(name).propagate,
+        )
+        for name in names
+    }
+    serving = None
+    try:
+        for attempt in (1, 2):
+            port = free_port()
+            monkeypatch.setenv("JEV_PORT", str(port))
+            serving = asyncio.create_task(run_status(["serve"]))
+            async with asyncio.timeout(10):
+                while not (constructed and constructed[-1].started):
+                    if serving.done():
+                        break
+                    await asyncio.sleep(0.01)
+            if not serving.done():
+                break
+            status = serving.result()
+            if attempt == 2 or status != uvicorn.config.STARTUP_FAILURE:
+                pytest.fail(f"jev serve exited {status} before it started")
+        yield SimpleNamespace(task=serving, port=port)
+    finally:
+        if serving is not None and not serving.done():
+            for instance in constructed:
+                instance.should_exit = True
+            await asyncio.wait({serving}, timeout=10)
+        for name, (handlers, level, propagate) in saved.items():
+            logger = logging.getLogger(name)
+            logger.handlers[:] = handlers
+            logger.setLevel(level)
+            logger.propagate = propagate
+
+
+@pytest.mark.anyio
+async def test_case_26_serve_runs(serve_env, monkeypatch, capfd, constructed):
+    assert await run(["migrate"]) == 0
+    async with await role_conn(serve_env, "jev_migrate") as conn:
+        await callers.add(conn, "tool-one")
+    monkeypatch.setenv("PGUSER", "jev_runtime")
+    monkeypatch.setenv("JEV_BIND", "127.0.0.1")
+    async with jev_serve(monkeypatch, constructed) as serving:
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
+            got = await client.get(f"http://127.0.0.1:{serving.port}/healthz")
+        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0})
+        assert "server" not in got.headers
+        async with asyncio.timeout(5):
+            while await runtime_connections(serve_env):
+                await asyncio.sleep(0.05)
+        captured = capfd.readouterr()
+        assert "/healthz" not in captured.out + captured.err
+        constructed[-1].should_exit = True
+        assert await asyncio.wait_for(serving.task, 10) == 0
+
+
+@pytest.mark.anyio
+async def test_serve_listens_only_on_jev_bind(serve_env, monkeypatch, constructed):
+    """Requirement 7.3: uvicorn binds `settings.bind` and nothing else."""
+    assert await run(["migrate"]) == 0
+    monkeypatch.setenv("PGUSER", "jev_runtime")
+    monkeypatch.setenv("JEV_BIND", "127.0.0.2")
+    async with jev_serve(monkeypatch, constructed) as serving:
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
+            got = await client.get(f"http://127.0.0.2:{serving.port}/healthz")
+        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0})
+        with pytest.raises(ConnectionRefusedError):
+            await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", serving.port), 10
+            )
+        constructed[-1].should_exit = True
+        assert await asyncio.wait_for(serving.task, 10) == 0
+
+
+@pytest.mark.anyio
+async def test_serve_grace_cuts_off_a_request_in_flight(
+    serve_env, monkeypatch, constructed
+):
+    """Requirements 4, 6 and 7.3 through `jev serve`: with `JEV_GRACE_SECONDS=1`, a
+    stop while a forward hangs answers the caller 503 `server stopping`, records it,
+    and `jev serve` returns 0, all through the client `jev serve` made."""
+    from jev_decision_layer import upstream
+
+    assert await run(["migrate"]) == 0
+    async with await role_conn(serve_env, "jev_migrate") as conn:
+        token = await callers.add(conn, "tool-one")
+    monkeypatch.setenv("PGUSER", "jev_runtime")
+    monkeypatch.setenv("JEV_BIND", "127.0.0.1")
+    monkeypatch.setenv("JEV_GRACE_SECONDS", "1")
+    # The server's event loop runs in another thread, so the test only reads the
+    # mock's flags and never waits on its events.
+    hang = Hanging()
+    real = upstream.make_client
+    monkeypatch.setattr(
+        upstream, "make_client", lambda: real(httpx.MockTransport(hang))
+    )
+    body, accepted_body, _ = accepted_request()
+    async with jev_serve(monkeypatch, constructed) as serving:
+        reader, writer = await open_raw(serving.port, token, len(body), body)
+        try:
+            async with asyncio.timeout(10):
+                while not hang.started.is_set():
+                    await asyncio.sleep(0.01)
+            constructed[-1].should_exit = True
+            assert await asyncio.wait_for(asyncio.shield(serving.task), 10) == 0
+            status, headers, answer = await read_answer(reader)
+        finally:
+            await hang_up(writer)
+    stored = await rows(serve_env)
+    assert [row[1:4] + (row[7],) for row in stored] == [
+        ("tool-one", "error", accepted_body, "server stopping")
+    ]
+    assert hang.cancelled.is_set()
+    record_id = stored[0][0]
+    assert (status, json.loads(answer)) == (
+        503,
+        {"error": "server stopping", "record_id": record_id},
+    )
+    assert headers["x-jev-record-id"] == str(record_id)

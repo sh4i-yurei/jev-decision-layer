@@ -100,10 +100,22 @@
   reason: The contract specifies that DecisionError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
 - mutant: jev_decision_layer.decisions.xǁLabelErrorǁ__init____mutmut_2
   reason: The contract specifies that LabelError is a ValueError carrying .reason, which this mutant leaves unchanged, but does not specify its message.
-- mutant: jev_decision_layer.cli.x__run__mutmut_4
-  reason: Forcing autocommit on check-schema changes no read result. Purge, caller add and caller revoke each make one write statement, which PostgreSQL commits atomically whether the connection is in autocommit mode or the connection context commits it before the command prints. Caller add only reads before its one INSERT, and caller revoke raises only when its UPDATE changed no row, so a rollback and a commit leave the same rows. No public output or stored record differs.
-- mutant: jev_decision_layer.cli.x__run__mutmut_19
+- mutant: jev_decision_layer.cli.x__run__mutmut_8
+  reason: Forcing autocommit on check-schema and serve changes no read result; serve's connection runs only the schema check before it closes. Purge, caller add and caller revoke each make one write statement, which PostgreSQL commits atomically whether the connection is in autocommit mode or the connection context commits it before the command prints. Caller add only reads before its one INSERT, and caller revoke raises only when its UPDATE changed no row, so a rollback and a commit leave the same rows. No public output or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_23
   reason: Psycopg defaults the omitted conninfo argument to the same empty string passed by the command, so libpq receives the same environment-based connection parameters and behavior.
+- mutant: jev_decision_layer.cli.x__run__mutmut_77
+  reason: D11. jev serve passes proxy_headers=False so nothing trusts a forwarded header, but ProxyHeadersMiddleware rewrites only scope scheme and client, which the app never reads, so no reply or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_86
+  reason: D11. jev serve passes proxy_headers=False so nothing trusts a forwarded header, but ProxyHeadersMiddleware rewrites only scope scheme and client, which the app never reads, so no reply or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_98
+  reason: D11. jev serve passes proxy_headers=False so nothing trusts a forwarded header, but ProxyHeadersMiddleware rewrites only scope scheme and client, which the app never reads, so no reply or stored record differs.
+- mutant: jev_decision_layer.cli.x__run__mutmut_84
+  reason: D11. Leaving http out makes uvicorn use auto, which picks zttp or httptools when installed and h11 otherwise; h11 is the only HTTP library installed, so auto loads the same H11Protocol.
+- mutant: jev_decision_layer.cli.x__run__mutmut_85
+  reason: D11. Leaving lifespan out makes uvicorn use auto, which loads the same LifespanOn class as on, and the app answers the lifespan scope either way.
+- mutant: jev_decision_layer.cli.x__run__mutmut_78
+  reason: Equivalent. uvicorn's Config adds its server header only when server_header is true (config.py line 502), so None leaves the header off exactly as False does.
 - mutant: jev_decision_layer.callers.x_new_token__mutmut_4
   reason: secrets.token_urlsafe(None) uses secrets.DEFAULT_ENTROPY, which is 32 bytes, so the token has the same length and alphabet as with the explicit 32.
 - mutant: jev_decision_layer.callers.x_lookup__mutmut_3
@@ -166,7 +178,7 @@
   reason: D13. connect_timeout 11 instead of 10 changes only how long a hung database is waited for; no test can tell 10 from 11 without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_14
   reason: D13. Dropping the timeout argument changes only how long a hung database is waited for when PGCONNECT_TIMEOUT is unset; when it is set the argument is already empty.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_56
+- mutant: jev_decision_layer.server.x_make_app__mutmut_85
   reason: D13. HEALTH_TIMEOUT 5 changes only how long /healthz waits on a hung database; no test can tell it from no limit without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_11
   reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
@@ -178,27 +190,27 @@
   reason: Equivalent. psycopg's AsyncConnection.connect takes conninfo="" by default, so leaving the empty conninfo out connects from the same environment.
 - mutant: jev_decision_layer.server.x__json__mutmut_12
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_93
+- mutant: jev_decision_layer.server.x_make_app__mutmut_120
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_165
+- mutant: jev_decision_layer.server.x_make_app__mutmut_192
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_376
+- mutant: jev_decision_layer.server.x__respond__mutmut_43
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_388
+- mutant: jev_decision_layer.server.x__respond__mutmut_55
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
 - mutant: jev_decision_layer.intake.x__can_encode__mutmut_4
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
 - mutant: jev_decision_layer.server.x__json__mutmut_3
   reason: Equivalent. json.dumps tests ensure_ascii for truth, and None is false like False, so the bytes are the same.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_59
+- mutant: jev_decision_layer.server.x_make_app__mutmut_88
   reason: Equivalent. SQL keywords are case-insensitive, so SELECT 1 and select 1 run the same query.
-- mutant: jev_decision_layer.server.xǁSettingsǁfrom_env__mutmut_36
-  reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT containing X, and the decimal check refuses any such value before digits is used.
-- mutant: jev_decision_layer.server.xǁSettingsǁfrom_env__mutmut_47
-  reason: Equivalent. A six-digit port with its leading zeros stripped is at least 100000, which the 1 to 65535 range check refuses either way.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_244
+- mutant: jev_decision_layer.server.x__number__mutmut_10
+  reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT or JEV_GRACE_SECONDS value containing X, and the decimal check refuses any such value before digits is used.
+- mutant: jev_decision_layer.server.x__number__mutmut_21
+  reason: Equivalent. A six-digit value with its leading zeros stripped is at least 100000, which both range checks refuse either way, 1 to 65535 for JEV_PORT and 1 to 15 for JEV_GRACE_SECONDS.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_274
   reason: Equivalent on the served path. Stripping X as well as 0 differs only for a content-length holding X, and h11 under uvicorn (D1) refuses any content-length that is not all digits before the app sees it.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_278
+- mutant: jev_decision_layer.server.x_make_app__mutmut_334
   reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_280
+- mutant: jev_decision_layer.server.x_make_app__mutmut_336
   reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.
