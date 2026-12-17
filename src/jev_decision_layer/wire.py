@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from . import pin
+from .answers import ChoiceAnswer, NoulAnswer
 from .questions import Choice, QuestionSet
 
 
@@ -14,17 +15,6 @@ class ReplyError(ValueError):
     def __init__(self, reason: str):
         self.reason = reason
         super().__init__(reason)
-
-
-@dataclass(frozen=True)
-class NoulAnswer:
-    noul: float
-
-
-@dataclass(frozen=True)
-class ChoiceAnswer:
-    choice: str
-    probabilities: dict[str, float]
 
 
 @dataclass(frozen=True)
@@ -143,7 +133,7 @@ def check_reply(raw: bytes, questions: QuestionSet) -> Checked:
                 },
             )
         else:
-            checked_answers[name] = NoulAnswer(float(answer["noul"]))
+            checked_answers[name] = NoulAnswer(p=float(answer["noul"]))
     return Checked(pin.MODEL, checked_answers, *usage)
 
 
