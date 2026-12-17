@@ -215,6 +215,14 @@ def test_usage_on_its_own():
         assert usage_of(raw) is None
 
 
+def test_usage_refuses_duplicate_key_even_with_valid_usage():
+    duplicate = GOOD.replace(
+        b'"choice":"behaviour_change",',
+        b'"choice":"behaviour_change","choice":"behaviour_change",',
+    )
+    assert usage_of(duplicate) is None
+
+
 def test_cost_for_valid_token_counts():
     assert cost_for(2279) == Decimal("0.000095718")
     assert cost_for(0) == Decimal("0")
@@ -237,3 +245,9 @@ def test_unknown_model_only_for_its_error_shape():
         b"[" * 200000,
     ):
         assert is_unknown_model(raw) is False
+
+
+def test_unknown_model_requires_message_prefix():
+    assert (
+        is_unknown_model(b'{"detail":{"message":"Error: Unknown model jev"}}') is False
+    )
