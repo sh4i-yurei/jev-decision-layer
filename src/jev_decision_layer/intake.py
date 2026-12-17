@@ -57,8 +57,16 @@ class Refused:
         )
 
 
-def _request_refusal(status: int, reason: str) -> Refused:
+def request_refusal(status: int, reason: str) -> Refused:
     return Refused(status, (Refusal(None, reason, REQUEST_RULES[reason]),))
+
+
+def _can_encode(value: object) -> bool:
+    try:
+        _dump(value).encode("utf-8")
+    except (UnicodeEncodeError, ValueError):
+        return False
+    return True
 
 
 def _bad_cutoffs() -> Refused:
@@ -82,7 +90,7 @@ def check_headers(headers: Iterable[tuple[bytes, bytes]]) -> dict | None | Refus
             cutoffs.append(value)
 
     if len(encodings) > 1 or (encodings and encodings[0].lower() != b"identity"):
-        return _request_refusal(415, "encoding")
+        return request_refusal(415, "encoding")
     if not cutoffs:
         return None
     if len(cutoffs) > 1:
@@ -90,6 +98,8 @@ def check_headers(headers: Iterable[tuple[bytes, bytes]]) -> dict | None | Refus
     try:
         parsed = wire.parse_json(cutoffs[0])
     except wire.ReplyError:
+        return _bad_cutoffs()
+    if not _can_encode(parsed):
         return _bad_cutoffs()
     if not _is_cutoffs(parsed):
         return _bad_cutoffs()
@@ -101,11 +111,13 @@ def check_body(body: bytes, cutoffs: dict | None) -> Accepted | Refused:
     try:
         request = wire.parse_json(body)
     except wire.ReplyError as exc:
-        return _request_refusal(422, exc.reason)
+        return request_refusal(422, exc.reason)
+    if not _can_encode(request):
+        return request_refusal(422, "json")
     if not isinstance(request, dict) or request.keys() != _BODY_KEYS:
-        return _request_refusal(422, "shape")
+        return request_refusal(422, "shape")
     if request["model"] != pin.MODEL:
-        return _request_refusal(422, "model")
+        return request_refusal(422, "model")
 
     refusals = check_questions(request["questions"])
     if refusals:
@@ -118,5 +130,5 @@ def check_body(body: bytes, cutoffs: dict | None) -> Accepted | Refused:
     try:
         sent = wire.body_for(request["state"], questions)
     except ValueError:
-        return _request_refusal(422, "json")
+        return request_refusal(422, "json")
     return Accepted(sent, questions, cutoffs is not None)
