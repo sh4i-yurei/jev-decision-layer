@@ -235,6 +235,19 @@ async def test_same_token_twice_is_a_database_error(cli_env, capsys, monkeypatch
     assert [row[0] for row in await callers_rows(cli_env)] == ["first"]
 
 
+def test_caller_needs_an_action_and_a_name(monkeypatch, capsys):
+    for name in tuple(os.environ):
+        if name.startswith("PG"):
+            monkeypatch.delenv(name)
+    for argv in (["caller"], ["caller", "add"], ["caller", "revoke"]):
+        with pytest.raises(SystemExit) as exc:
+            command(argv)
+        assert exc.value.code == 2
+        actual = capsys.readouterr()
+        assert actual.out == ""
+        assert actual.err.startswith("usage: jev caller")
+
+
 @pytest.mark.anyio
 async def test_case_6_schema_check_knows_0003(cli_env, capsys):
     await migrated(cli_env, schema.load_migrations()[:2])
