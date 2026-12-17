@@ -114,3 +114,43 @@
   reason: json.dumps treats allow_nan=None and allow_nan=False identically; both refuse non-finite numbers.
 - mutant: jev_decision_layer.wire.xǁReplyErrorǁ__init____mutmut_2
   reason: The reply contract requires a ValueError carrying .reason but does not specify the exception message; replacing the message with None leaves the required behavior unchanged.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_100
+  reason: When Content-Encoding is absent, both identity and IDENTITY pass after lowercasing; a present value does not use the default.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_129
+  reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_130
+  reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_25
+  reason: HTTPX 0.29.0 normalizes the lowercase post method to POST before sending it.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_28
+  reason: Python resolves UTF-8 and utf-8 to the same codec, so the sent body bytes are identical.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_30
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_31
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_37
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_38
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_42
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_43
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_47
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_48
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_55
+  reason: None and False are both false at the only over_limit branch; the flag is set to True on the same oversized chunks.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_6
+  reason: A completed response replaces the initial raw_reply value, and every caught RequestError resets it to None before returning.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_73
+  reason: bytes.decode defaults to utf-8, the same codec supplied explicitly, with the same backslashreplace error handling.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_76
+  reason: Python resolves UTF-8 and utf-8 to the same codec, so raw_reply text is identical.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_98
+  reason: HTTPX response headers are case-insensitive; either Content-Encoding spelling reads the same value.
+- mutant: jev_decision_layer.upstream.x_make_client__mutmut_3
+  reason: HTTPX 0.29.0 treats trust_env=None like False; the no-proxy behavior is unchanged.
+- mutant: jev_decision_layer.upstream.x_make_client__mutmut_6
+  reason: HTTPX 0.29.0 defaults an omitted follow_redirects argument to False, the same value passed explicitly.

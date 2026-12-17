@@ -5,18 +5,8 @@ import json
 
 from psycopg.types.json import Json, Jsonb
 
+from .answers import ChoiceAnswer, NoulAnswer
 from .questions import FORM_KIND, QuestionSet
-
-
-@dataclass(frozen=True)
-class NoulAnswer:
-    p: float
-
-
-@dataclass(frozen=True)
-class ChoiceAnswer:
-    choice: str
-    probabilities: dict[str, float]
 
 
 @dataclass(frozen=True)
