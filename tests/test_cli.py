@@ -50,12 +50,12 @@ def output(capsys, expected_out, expected_err=""):
 @pytest.mark.anyio
 async def test_case_1_migrate_new_and_current(cli_env, capsys):
     assert await run(["migrate"]) == 0
-    output(capsys, "applied 2 migrations\n")
+    output(capsys, "applied 3 migrations\n")
     async with await role_conn(cli_env, "jev_migrate") as conn:
         rows = await (
             await conn.execute("select version from schema_migrations order by version")
         ).fetchall()
-    assert rows == [(1,), (2,)]
+    assert rows == [(1,), (2,), (3,)]
     assert await run(["migrate"]) == 0
     output(capsys, "applied 0 migrations\n")
 
@@ -69,7 +69,7 @@ async def test_case_2_check_current_as_readers_and_last_version(
     for role in ("jev_runtime", "jev_read"):
         monkeypatch.setenv("PGUSER", role)
         assert await run(["check-schema"]) == 0
-        output(capsys, "schema current at version 2\n")
+        output(capsys, "schema current at version 3\n")
     monkeypatch.setenv("PGUSER", "jev_migrate")
     migrations = schema.load_migrations()
     renumbered = [migrations[0], replace(migrations[1], version=3)]
@@ -90,7 +90,7 @@ async def test_case_3_check_behind_and_missing(cli_env, monkeypatch, capsys):
         assert await schema.migrate(conn, schema.load_migrations()[:1]) == 1
     monkeypatch.setenv("PGUSER", "jev_runtime")
     assert await run(["check-schema"]) == 4
-    output(capsys, "", "jev: schema behind: 2\n")
+    output(capsys, "", "jev: schema behind: 2, 3\n")
     monkeypatch.setenv("PGUSER", "jev_migrate")
     async with await role_conn(cli_env, "jev_migrate") as conn:
         await conn.execute("drop table schema_migrations")
@@ -115,7 +115,7 @@ async def test_case_4_migrate_rejects_changed_sql(cli_env, monkeypatch, capsys):
         rows = await (
             await conn.execute("select version from schema_migrations order by version")
         ).fetchall()
-    assert rows == [(1,), (2,)]
+    assert rows == [(1,), (2,), (3,)]
 
 
 async def old_and_new(cli_env):
@@ -341,7 +341,7 @@ async def test_check_schema_prints_last_of_three_migrations(
     third = schema.Migration(4, "noop", "select 1")
     monkeypatch.setattr(schema, "load_migrations", lambda: [*migrations, third])
     assert await run(["migrate"]) == 0
-    output(capsys, "applied 3 migrations\n")
+    output(capsys, "applied 4 migrations\n")
     monkeypatch.setenv("PGUSER", "jev_read")
     assert await run(["check-schema"]) == 0
     output(capsys, "schema current at version 4\n")
@@ -381,5 +381,5 @@ async def test_case_9_installed_script(cli_env):
         [script, "check-schema"], capture_output=True, text=True, env=env
     )
     assert result.returncode == 0
-    assert result.stdout == "schema current at version 2\n"
+    assert result.stdout == "schema current at version 3\n"
     assert result.stderr == ""

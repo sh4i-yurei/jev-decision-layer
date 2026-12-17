@@ -115,6 +115,7 @@ async def test_case01_migration_list_and_definer_functions(pg_db):
     assert [(m.version, m.name) for m in load_migrations()] == [
         (1, "decisions_log"),
         (2, "log_features"),
+        (3, "callers"),
     ]
     await migrated(pg_db)
     for role in ("jev_migrate", "jev_runtime", "jev_read"):
@@ -123,7 +124,7 @@ async def test_case01_migration_list_and_definer_functions(pg_db):
     async with await role_conn(pg_db, "jev_migrate") as conn:
         assert await rows(
             conn, "select version from schema_migrations order by version"
-        ) == [(1,), (2,)]
+        ) == [(1,), (2,), (3,)]
         functions = await rows(
             conn,
             """select p.proname, r.rolname, p.prosecdef, p.proconfig
@@ -451,7 +452,7 @@ async def test_case12_migration_backfills_spend(pg_db):
         await write(conn, replace_cost(answered(caller="router"), "0.25"))
         await write(conn, replace_cost(answered(caller="router"), "0.5"))
     async with await role_conn(pg_db, "jev_migrate") as conn:
-        assert await migrate(conn) == 1
+        assert await migrate(conn) == 2
         written = await rows(
             conn, "select distinct (written_at at time zone 'UTC')::date from records"
         )
@@ -552,7 +553,7 @@ async def test_case15_migrate_waits_on_the_literal_lock(pg_db):
             )
         finally:
             await holder.execute("select pg_advisory_unlock(7406002)")
-        assert await asyncio.wait_for(task, 5) == 2
+        assert await asyncio.wait_for(task, 5) == 3
 
 
 @pytest.mark.anyio
