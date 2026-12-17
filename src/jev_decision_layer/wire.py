@@ -45,7 +45,7 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _parse(raw: bytes) -> object:
+def parse_json(raw: bytes) -> object:
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except ReplyError:
@@ -74,7 +74,7 @@ def _valid_number(value: object) -> bool:
 
 
 def check_reply(raw: bytes, questions: QuestionSet) -> Checked:
-    reply = _parse(raw)
+    reply = parse_json(raw)
     if not isinstance(reply, dict):
         raise ReplyError("not_object")
     if reply.get("model") != pin.MODEL:
@@ -139,7 +139,7 @@ def check_reply(raw: bytes, questions: QuestionSet) -> Checked:
 
 def usage_of(raw: bytes) -> tuple[int, int] | None:
     try:
-        reply = _parse(raw)
+        reply = parse_json(raw)
     except ReplyError:
         return None
     return _usage(reply) if isinstance(reply, dict) else None
@@ -153,7 +153,7 @@ def cost_for(input_tokens: int) -> Decimal:
 
 def is_unknown_model(raw: bytes) -> bool:
     try:
-        reply = _parse(raw)
+        reply = parse_json(raw)
     except ReplyError:
         return False
     if not isinstance(reply, dict):
