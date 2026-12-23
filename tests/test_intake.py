@@ -208,7 +208,13 @@ def test_request_rules_are_exactly_the_table():
     from jev_decision_layer import intake
 
     assert intake.REQUEST_RULES == {
-        "encoding": "The request body must not be compressed: Content-Encoding may be identity, sent once, or absent.",
+        "personal_path": "The request must not name a 50_Personal path.",
+            "secret_span": "A secret in the state runs across two strings, so it "
+            "can't be replaced in place.",
+            "secret_key": "Replacing a secret would make two keys of one object equal.",
+            "secret_question": "A question's text holds a secret.",
+            "scan": "The secret scan could not finish, so the state was not sent.",
+            "encoding": "The request body must not be compressed: Content-Encoding may be identity, sent once, or absent.",
         "json": "The request body must be UTF-8 JSON that can be written back as JSON: no NaN or infinity, no lone surrogate, and no nesting deeper than the parser allows.",
         "duplicate_key": "A JSON object in the request must not repeat a key.",
         "shape": "The request body must be a JSON object with exactly the keys state, model and questions.",

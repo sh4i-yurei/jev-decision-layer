@@ -1,12 +1,28 @@
-"""Replace secrets in an accepted request state before it is sent."""
+"""Replace secrets in accepted state with one isolated Betterleaks scan."""
 
+import asyncio
+import bisect
+import re
+import string
+import tempfile
+import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 
-from . import intake
-from .questions import QuestionSet
-
+from . import intake, wire
+from .questions import Choice, QuestionSet
 
 TIMEOUT_SECONDS = 5
+SEPARATOR = b"\n\x1e\n"
+REDACTION = "[REDACTED]"
+SEQUENCE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\[|\x1b[\]PX^_]|\x1b\\|\x1b[ -/]*[0-~]"
+)
+WHITESPACE = frozenset(" \t\n\r")
+TOKEN = frozenset(string.ascii_letters + string.digits + "_-")
+VALUE = TOKEN | frozenset(".+/=")
+URI = TOKEN | frozenset(".~:/@+")
+TERMINATORS = b" \t\r\n\x0b\x0c\"'`;)&"
 
 
 @dataclass(frozen=True)
@@ -15,7 +31,351 @@ class Scrubbed:
     replacements: int
 
 
+@dataclass(eq=False)
+class _Target:
+    text: str
+    result: str = ""
+
+
+@dataclass
+class _Array:
+    items: list
+
+
+@dataclass
+class _Object:
+    entries: list
+
+
+@dataclass
+class _Segment:
+    text: str
+    kind: str
+    target: _Target | None = None
+    key: _Target | None = None
+    prefix: int = 0
+
+
+def _question_strings(questions: QuestionSet):
+    for name, question in questions.questions.items():
+        yield name
+        if question.instructions is not None:
+            yield question.instructions
+        if isinstance(question, Choice):
+            for option, description in question.options:
+                yield option
+                if description is not None:
+                    yield description
+        else:
+            if question.true is not None:
+                yield question.true
+            if question.false is not None:
+                yield question.false
+
+
+def _collect(state, questions):
+    root, segments, personal = [None], [], False
+    tasks = [("visit", state, root, 0)]
+    while tasks:
+        action, value, parent, slot = tasks.pop()
+        if action == "pair":
+            key, child = parent
+            if isinstance(child, _Target) and child.text:
+                prefix = len((key.text + ": ").encode("utf-8"))
+                segments.append(
+                    _Segment(key.text + ": " + child.text, "pair", child, key, prefix)
+                )
+            continue
+        if isinstance(value, str):
+            target = _Target(value, value)
+            parent[slot] = target
+            personal |= "50_Personal" in value
+            if value:
+                segments.append(_Segment(value, "state", target))
+        elif isinstance(value, list):
+            node = _Array([None] * len(value))
+            parent[slot] = node
+            for index in range(len(value) - 1, -1, -1):
+                tasks.append(("visit", value[index], node.items, index))
+        elif isinstance(value, dict):
+            node = _Object([[None, None] for _ in value])
+            parent[slot] = node
+            for index, (key, child) in reversed(list(enumerate(value.items()))):
+                entry = node.entries[index]
+                if isinstance(child, str) and child:
+                    tasks.append(("pair", None, entry, None))
+                tasks.append(("visit", child, entry, 1))
+                tasks.append(("visit", key, entry, 0))
+        else:
+            parent[slot] = value
+    for value in _question_strings(questions):
+        personal |= "50_Personal" in value
+        if value:
+            segments.append(_Segment(value, "question"))
+    return root[0], segments, personal
+
+
+def _spaces(value: str) -> str:
+    return " " * len(value.encode("utf-8"))
+
+
+def _controls(value: str) -> str:
+    value = SEQUENCE.sub(lambda match: _spaces(match.group()), value)
+    output = []
+    for char in value:
+        category = unicodedata.category(char)
+        if (
+            (category == "Cc" and char not in "\t\n\r")
+            or category in ("Cf", "Zl", "Zp")
+            or (category == "Zs" and char != " ")
+        ):
+            output.append(_spaces(char))
+        else:
+            output.append(char)
+    return "".join(output)
+
+
+def _alphabet(value: str, allowed: frozenset[str], *, value_copy=False) -> str:
+    output = []
+    for char in value:
+        if value_copy and char == ":":
+            output.append("=")
+        elif char in allowed or char in WHITESPACE:
+            output.append(char)
+        else:
+            output.append(_spaces(char))
+    return "".join(output)
+
+
+def _payload(segments):
+    controls = [_controls(segment.text) for segment in segments]
+    copies, starts, ends, cursor = [], [], [], 0
+    for family in range(4):
+        for segment, plain in zip(segments, controls):
+            if family == 0:
+                part = plain
+            elif family == 1:
+                part = _alphabet(plain, TOKEN)
+            elif family == 2:
+                part = _alphabet(plain, VALUE, value_copy=True)
+            else:
+                part = _alphabet(plain, URI)
+            encoded = part.encode("utf-8")
+            copies.append((segment, encoded))
+            starts.append(cursor)
+            cursor += len(encoded)
+            ends.append(cursor)
+            cursor += len(SEPARATOR)
+    return SEPARATOR.join(part for _, part in copies), copies, starts, ends
+
+
+async def _wait_after_kill(process):
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    waiter = asyncio.create_task(process.wait())
+    while not waiter.done():
+        try:
+            await asyncio.shield(waiter)
+        except asyncio.CancelledError:
+            asyncio.current_task().uncancel()
+    await waiter
+
+
+async def _run(scanner: Path, payload: bytes):
+    with tempfile.TemporaryDirectory() as folder:
+        process = await asyncio.create_subprocess_exec(
+            scanner,
+            "stdin",
+            "--no-banner",
+            "--no-color",
+            "-l",
+            "error",
+            "--redact",
+            "--no-allow-signatures",
+            "--exit-code",
+            "42",
+            "-o",
+            "-",
+            env={},
+            cwd=folder,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(TIMEOUT_SECONDS):
+                stdout, _stderr = await process.communicate(payload)
+        except BaseException:
+            await _wait_after_kill(process)
+            raise
+    return process.returncode, stdout
+
+
+def _line_offsets(payload: bytes):
+    starts = [0]
+    for match in re.finditer(b"\n", payload):
+        starts.append(match.end())
+    return starts
+
+
+def _report_ranges(stdout, code, payload, copies, starts, ends):
+    try:
+        report = wire.parse_json(stdout)
+    except wire.ReplyError as exc:
+        raise ValueError("invalid scan JSON") from exc
+    if not isinstance(report, dict) or report.get("schema_version") != "1":
+        raise ValueError("invalid scan schema")
+    scan = report.get("scan")
+    findings = report.get("findings")
+    if (
+        not isinstance(scan, dict)
+        or scan.get("state") != "complete"
+        or type(scan.get("bytes_scanned")) is not int
+        or scan["bytes_scanned"] != len(payload)
+        or not isinstance(findings, list)
+        or type(scan.get("num_findings")) is not int
+        or scan["num_findings"] != len(findings)
+        or code not in (0, 42)
+        or (code == 42) != bool(findings)
+    ):
+        raise ValueError("invalid scan result")
+    line_starts = _line_offsets(payload)
+    ranges = {}
+    for finding in findings:
+        if not isinstance(finding, dict) or not isinstance(
+            finding.get("location"), dict
+        ):
+            raise ValueError("invalid finding")
+        location = finding["location"]
+        sl, el = location.get("start_line"), location.get("end_line")
+        sc, ec = location.get("start_column"), location.get("end_column", 0)
+        if (
+            type(sl) is not int
+            or type(el) is not int
+            or type(sc) is not int
+            or type(ec) is not int
+            or min(sl, el, sc) < 1
+            or ec < 0
+            or sl > len(line_starts)
+            or el > len(line_starts)
+        ):
+            raise ValueError("invalid location")
+        start, end = line_starts[sl - 1] + sc - 1, line_starts[el - 1] + ec
+        start_line_end = line_starts[sl] - 1 if sl < len(line_starts) else len(payload)
+        end_line_end = line_starts[el] - 1 if el < len(line_starts) else len(payload)
+        if start > start_line_end or end > end_line_end or end <= start:
+            raise ValueError("invalid range")
+        while end > start:
+            if payload[start:end].endswith((b"\\n", b"\\r")):
+                end -= 2
+            elif payload[end - 1] in TERMINATORS:
+                end -= 1
+            else:
+                break
+        if end <= start:
+            raise ValueError("empty trimmed range")
+        index = bisect.bisect_right(starts, start) - 1
+        if index < 0 or start >= ends[index] or end > ends[index]:
+            return "secret_span", {}
+        segment = copies[index][0]
+        if segment.kind == "question":
+            return "secret_question", {}
+        x, y = start - starts[index], end - starts[index]
+        if segment.kind == "pair":
+            if y > segment.prefix:
+                target = segment.target
+                x, y = max(x, segment.prefix) - segment.prefix, y - segment.prefix
+            elif x < segment.prefix - 2:
+                target = segment.key
+                y = min(y, segment.prefix - 2)
+            else:
+                continue
+        else:
+            target = segment.target
+        if x < y:
+            ranges.setdefault(target, []).append((x, y))
+    return None, ranges
+
+
+def _replace(ranges):
+    total = 0
+    for target, spans in ranges.items():
+        original = target.text.encode("utf-8")
+        widened = []
+        for start, end in spans:
+            while start and original[start] & 0xC0 == 0x80:
+                start -= 1
+            while end < len(original) and original[end] & 0xC0 == 0x80:
+                end += 1
+            widened.append((start, end))
+        merged = []
+        for start, end in sorted(widened):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(end, merged[-1][1])
+            else:
+                merged.append([start, end])
+        output, cursor = [], 0
+        for start, end in merged:
+            output.extend((original[cursor:start], REDACTION.encode()))
+            cursor = end
+        output.append(original[cursor:])
+        target.result = b"".join(output).decode("utf-8")
+        total += len(merged)
+    return total
+
+
+def _rebuild(node):
+    root = [None]
+    stack = [(node, root, 0)]
+    while stack:
+        current, parent, slot = stack.pop()
+        if isinstance(current, _Target):
+            parent[slot] = current.result
+        elif isinstance(current, _Array):
+            output = [None] * len(current.items)
+            parent[slot] = output
+            for index in range(len(output) - 1, -1, -1):
+                stack.append((current.items[index], output, index))
+        elif isinstance(current, _Object):
+            output = {}
+            parent[slot] = output
+            for key, value in current.entries:
+                name = key.result
+                if name in output:
+                    raise ValueError("equal keys")
+                output[name] = None
+            for key, value in reversed(current.entries):
+                stack.append((value, output, key.result))
+        else:
+            parent[slot] = current
+    return root[0]
+
+
 async def scrub(
-    state: object, questions: QuestionSet, scanner: object
+    state: object, questions: QuestionSet, scanner: Path
 ) -> Scrubbed | intake.Refused:
-    return Scrubbed(state, 0)
+    try:
+        node, segments, personal = _collect(state, questions)
+        if personal:
+            return intake.request_refusal(422, "personal_path")
+        payload, copies, starts, ends = _payload(segments)
+    except UnicodeEncodeError:
+        return intake.request_refusal(422, "json")
+    try:
+        code, stdout = await _run(scanner, payload)
+        reason, ranges = _report_ranges(stdout, code, payload, copies, starts, ends)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return intake.request_refusal(503, "scan")
+    if reason is not None:
+        return intake.request_refusal(422, reason)
+    count = _replace(ranges)
+    try:
+        result = _rebuild(node)
+    except ValueError:
+        return intake.request_refusal(422, "secret_key")
+    return Scrubbed(result, count)

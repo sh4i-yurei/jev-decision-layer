@@ -3,6 +3,8 @@
 import hashlib
 import io
 import tarfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -60,11 +62,35 @@ def test_override_is_checked_even_with_cache(tmp_path, monkeypatch):
     assert correct.is_file()
 
 
-def test_install_is_cached(tmp_path, monkeypatch):
+def test_install_downloads_once(tmp_path, monkeypatch):
     monkeypatch.delenv("JEV_BETTERLEAKS", raising=False)
+    for variable in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     archive, tar_hash, actual = make_archive(tmp_path)
+    body = archive.read_bytes()
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/scanner.tar.gz"
     expected = tmp_path / "cache" / f"betterleaks-2.0.3-{tar_hash[:12]}" / "betterleaks"
-    assert binary(archive.as_uri(), tar_hash, actual, tmp_path / "cache") == expected
-    assert expected.is_file()
-    archive.unlink()
-    assert binary(archive.as_uri(), tar_hash, actual, tmp_path / "cache") == expected
+    try:
+        assert binary(url, tar_hash, actual, tmp_path / "cache") == expected
+        assert expected.is_file()
+        assert binary(url, tar_hash, actual, tmp_path / "cache") == expected
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert requests == ["/scanner.tar.gz"]
