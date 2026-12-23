@@ -17,6 +17,7 @@ build-backend = "uv_build"
 
 [tool.mutmut]
 source_paths = ["src/jev_decision_layer"]
+also_copy = ["README.md"]
 pytest_add_cli_args_test_selection = ["tests"]
 
 [tool.pytest.ini_options]
