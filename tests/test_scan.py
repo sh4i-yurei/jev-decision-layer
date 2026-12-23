@@ -177,6 +177,19 @@ async def test_allow_comments_do_not_hide_tokens(betterleaks):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("comment", ["betterleaks:allow", "gitleaks:allow"])
+async def test_allow_comment_does_not_hide_a_quoted_password(betterleaks, comment):
+    # Only the unblanked copy finds this password, and the comment is intact there.
+    password = "!".join(random_text(seed, 6) for seed in (33, 34, 35))
+    result = await scan.scrub(
+        f'password = "{password}"  # {comment}', QUESTIONS, betterleaks
+    )
+    assert isinstance(result, scan.Scrubbed) and result.replacements == 1
+    assert_gone(password, result.state, size=6)
+    assert result.state.endswith(comment)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "name,value", [("BETTERLEAKS_CONFIG", "empty"), ("BETTERLEAKS_CONFIG_TOML", " ")]
 )
