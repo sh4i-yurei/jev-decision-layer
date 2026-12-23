@@ -286,6 +286,7 @@ async def test_bad_report_shape_refuses(tmp_path, bad):
     "location",
     [
         {"start_line": 0, "end_line": 1, "start_column": 1, "end_column": 1},
+        {"start_line": 1, "end_line": 1, "start_column": 0, "end_column": 1},
         {"start_line": 1, "end_line": 1, "start_column": True, "end_column": 1},
         {"start_line": 1, "end_line": 999, "start_column": 1, "end_column": 0},
         {"start_line": 1, "end_line": 1, "start_column": 2, "end_column": -1},
@@ -324,9 +325,7 @@ def printed(findings="[]", scan="", code=0):
     [
         pytest.param("'not json'", 0, id="not-json"),
         pytest.param("''", 0, id="empty-stdout"),
-        pytest.param(
-            *printed(scan=",'bytes_scanned':len(p)-1"), id="one-byte-short"
-        ),
+        pytest.param(*printed(scan=",'bytes_scanned':len(p)-1"), id="one-byte-short"),
         pytest.param(
             "json.dumps({'schema_version':'1','findings':[],"
             "'scan':{'state':'complete','bytes_scanned':len(p)}})",
@@ -663,6 +662,15 @@ async def test_pair_finding_maps_into_key_or_value(tmp_path, columns, expected, 
 
 
 @pytest.mark.anyio
+async def test_pair_value_offset_uses_utf8_bytes_of_key(tmp_path):
+    # Line 5 is the pair segment after the separate key and value segments.
+    scanner = fake(tmp_path, report([finding(8, 10, line=5)]), code=42)
+    assert await scan.scrub({"ékey": "abcdef"}, QUESTIONS, scanner) == scan.Scrubbed(
+        {"ékey": REDACTED + "def"}, 1
+    )
+
+
+@pytest.mark.anyio
 async def test_multibyte_finding_is_widened(tmp_path):
     path = fake(tmp_path, report([finding(2, 5)]), code=42)
     result = await scan.scrub("é😀z", QUESTIONS, path)
@@ -676,6 +684,14 @@ async def test_overlapping_and_touching_findings_merge(tmp_path):
     )
     assert await scan.scrub("abcdefg", QUESTIONS, path) == scan.Scrubbed(
         "a" + REDACTED + "g", 1
+    )
+
+
+@pytest.mark.anyio
+async def test_nested_finding_does_not_shorten_outer_range(tmp_path):
+    scanner = fake(tmp_path, report([finding(2, 9), finding(4, 5)]), code=42)
+    assert await scan.scrub("abcdefghij", QUESTIONS, scanner) == scan.Scrubbed(
+        "a" + REDACTED + "j", 1
     )
 
 
@@ -854,15 +870,24 @@ async def test_split_pem_refuses(betterleaks, capfd):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "suffix", [";", " ", "\t", "\r", '"', "'", "`", "&", "\\n", "\x1b[0m"]
+    "suffix",
+    [";", " ", "\t", "\r", '"', "'", "`", "&", "\\n", "\\r", "\x0b", "\x0c", "\x1b[0m"],
 )
 async def test_finding_terminator_is_kept(tmp_path, suffix):
     text = "ab" + "x" * 20 + suffix + " tail"
-    final_column = 22 + (2 if suffix == "\\n" else 1)
+    final_column = 22 + (2 if suffix in ("\\n", "\\r") else 1)
     result = await scan.scrub(
         text, QUESTIONS, fake(tmp_path, report([finding(3, final_column)]), code=42)
     )
     assert result == scan.Scrubbed("ab" + REDACTED + suffix + " tail", 1)
+
+
+@pytest.mark.parametrize("terminator", [b"\x0b", b"\x0c"])
+def test_trimmed_range_excludes_nonprinting_terminator(terminator):
+    payload = b"ab" + b"x" * 20 + terminator + b" tail"
+    assert scan._trimmed_range(
+        finding(3, 23), payload, scan._line_offsets(payload)
+    ) == (2, 22)
 
 
 @pytest.mark.anyio
@@ -1046,6 +1071,71 @@ async def test_alphabet_copies_keep_whitespace_and_write_colons(tmp_path):
         b"a=b\tc\r\nd   ",
         b"a:b\tc\r\nd   ",
     ]
+
+
+@pytest.mark.anyio
+async def test_controls_copy_blanks_unicode_categories_and_csi(tmp_path):
+    scanner, payload = capturing(tmp_path)
+    state = "a\u200bb\u00adc\u00a0d\u3000e\u2028f\u2029g\u009b31mh"
+    assert await scan.scrub(state, QUESTIONS, scanner) == scan.Scrubbed(state, 0)
+    assert payload.read_bytes().split(b"\n\x1e\n", 1)[0] == (
+        b"a   b  c  d   e   f   g     h"
+    )
+
+
+@pytest.mark.anyio
+async def test_second_cancellation_during_reap_waits_for_scanner(tmp_path, monkeypatch):
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+    first_delivered = asyncio.Event()
+
+    class Scanner:
+        returncode = None
+        killed = False
+        reaped = False
+
+        async def communicate(self, payload):
+            await asyncio.Future()
+
+        def kill(self):
+            self.killed = True
+
+        async def wait(self):
+            waiting.set()
+            await release.wait()
+            self.returncode = -9
+            self.reaped = True
+            return self.returncode
+
+    process = Scanner()
+
+    async def start(*args, **kwargs):
+        return process
+
+    original_shield = asyncio.shield
+
+    async def observe_shield(waiter):
+        try:
+            return await original_shield(waiter)
+        except asyncio.CancelledError:
+            first_delivered.set()
+            raise
+
+    monkeypatch.setattr(scan.asyncio, "create_subprocess_exec", start)
+    monkeypatch.setattr(scan.asyncio, "shield", observe_shield)
+    monkeypatch.setattr(scan, "TIMEOUT_SECONDS", 0.01)
+    task = asyncio.create_task(scan.scrub("plain", QUESTIONS, tmp_path / "scanner"))
+    async with asyncio.timeout(2):
+        await waiting.wait()
+        assert process.killed
+        task.cancel()
+        await first_delivered.wait()
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert process.reaped
 
 
 @pytest.mark.anyio
