@@ -5,6 +5,7 @@ import json
 import os
 import random
 import re
+import signal
 import string
 import sys
 import time
@@ -17,6 +18,21 @@ from jev_decision_layer.questions import Choice, Noul, QuestionSet
 
 REDACTED = "[REDACTED]"
 QUESTIONS = QuestionSet({"safe": Noul(instructions="Is this safe?")})
+
+
+@pytest.fixture(autouse=True)
+def stop_a_test_that_never_returns():
+    # A broken loop bound in the scan spins forever. Whichever test meets it
+    # must fail; pytest.fail is not an Exception, so scrub cannot turn it into
+    # a refusal.
+    def expired(signum, frame):
+        pytest.fail("the test did not finish within 30 s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, 30)
+    yield
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    signal.signal(signal.SIGALRM, previous)
 
 
 def random_text(seed, length):
@@ -396,6 +412,9 @@ async def test_question_secret_refuses(betterleaks):
 
 @pytest.mark.anyio
 async def test_deep_state_is_iterative(betterleaks):
+    # A walk that repeats a list item doubles at every level of the deep state,
+    # so fail on the smallest list before building it.
+    assert await scan.scrub([], QUESTIONS, betterleaks) == scan.Scrubbed([], 0)
     state = token(10)
     for _ in range(5000):
         state = [state]
@@ -839,6 +858,8 @@ async def test_large_clean_state(betterleaks, capsys):
 
 @pytest.mark.anyio
 async def test_nested_personal_path_is_iterative(tmp_path):
+    # As above: an empty list first, since a repeating walk never ends below.
+    assert_refusal(await scan.scrub([], QUESTIONS, tmp_path / "missing"), 503, "scan")
     state = "50_Personal"
     for _ in range(5000):
         state = [state]
@@ -1183,16 +1204,21 @@ async def test_second_cancellation_during_reap_waits_for_scanner(tmp_path, monke
     monkeypatch.setattr(scan.asyncio, "shield", observe_shield)
     monkeypatch.setattr(scan, "TIMEOUT_SECONDS", 0.01)
     task = asyncio.create_task(scan.scrub("plain", QUESTIONS, tmp_path / "scanner"))
-    async with asyncio.timeout(2):
-        await waiting.wait()
-        assert process.killed
-        task.cancel()
-        await first_delivered.wait()
-        task.cancel()
-        await asyncio.sleep(0)
+    try:
+        async with asyncio.timeout(2):
+            await waiting.wait()
+            assert process.killed
+            task.cancel()
+            await first_delivered.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    finally:
+        # A test that fails early must still let the reap end, or closing the
+        # event loop waits on it forever.
         release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
     assert process.reaped
 
 
