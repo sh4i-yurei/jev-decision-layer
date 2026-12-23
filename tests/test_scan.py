@@ -494,13 +494,16 @@ async def test_charset_sequence_before_a_key(betterleaks, kind):
     assert result == scan.Scrubbed("\x1b(B" + REDACTED, 1)
 
 
+# The URI copy also finds the pipe row. Before "@", which that copy keeps, only the
+# value copy finds the secret, so this row depends on ":" being written as "=".
 @pytest.mark.anyio
-async def test_key_value_line_before_a_pipe(betterleaks):
+@pytest.mark.parametrize("after", ["|", "@"])
+async def test_key_value_line_before_punctuation(betterleaks, after):
     value = random_text(30, 40)
-    result = await scan.scrub("api_key: " + value + "|", QUESTIONS, betterleaks)
+    result = await scan.scrub("api_key: " + value + after, QUESTIONS, betterleaks)
     assert isinstance(result, scan.Scrubbed) and result.replacements == 1
     assert_gone(value, result.state)
-    assert result.state.endswith("|")
+    assert result.state.endswith(after)
 
 
 @pytest.mark.anyio
