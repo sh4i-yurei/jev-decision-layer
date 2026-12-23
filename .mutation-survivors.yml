@@ -246,3 +246,89 @@
   reason: Python resolves UTF-8 and utf-8 to the same codec, so the request body bytes are identical.
 - mutant: jev_decision_layer.gate.x__write__mutmut_6
   reason: Python resolves UTF-8 and utf-8 to the same codec, so output bytes are identical.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_68
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_82
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_83
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_86
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_87
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__hidden__mutmut_11
+  reason: This adds X to the excluded characters. The membership test only matters for control characters, and X is not one.
+- mutant: jev_decision_layer.scan.x__outside__mutmut_1
+  reason: _outside only runs while the module is imported, to build three constants. mutmut switches a mutant on after import, so the constants are already built.
+- mutant: jev_decision_layer.scan.x__payload__mutmut_42
+  reason: Python treats utf-8 and UTF-8 as the same codec, so the bytes are identical.
+- mutant: jev_decision_layer.scan.x__replace__mutmut_6
+  reason: Python treats utf-8 and UTF-8 as the same codec, so the bytes are identical.
+- mutant: jev_decision_layer.scan.x__replace__mutmut_55
+  reason: Python treats utf-8 and UTF-8 as the same codec, so the bytes are identical.
+- mutant: jev_decision_layer.scan.x__rebuild__mutmut_26
+  reason: Only the ValueError message changes. scrub catches the error and discards the message.
+- mutant: jev_decision_layer.scan.x__rebuild__mutmut_27
+  reason: Only the ValueError message changes. scrub catches the error and discards the message.
+- mutant: jev_decision_layer.scan.x__rebuild__mutmut_28
+  reason: Only the ValueError message changes. scrub catches the error and discards the message.
+- mutant: jev_decision_layer.scan.x__rebuild__mutmut_29
+  reason: output[name] is only a placeholder that fixes the key order. The stack walk assigns every key again before the value is returned.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_3
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_4
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_5
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_6
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_14
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_15
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_16
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_64
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_ranges__mutmut_44
+  reason: "y cannot equal the prefix: the byte before the prefix is the space after the colon in every copy, and the trim removes a trailing space."
+- mutant: jev_decision_layer.scan.x__report_ranges__mutmut_62
+  reason: In this branch y ends before the value. The clamp can differ by one byte past the key, which _replace slices off, so the text, merging and count are unchanged.
+- mutant: jev_decision_layer.scan.x__run__mutmut_22
+  reason: Without --no-color only the colouring of stderr can change, and scrub never reads stderr.
+- mutant: jev_decision_layer.scan.x__run__mutmut_25
+  reason: --redact changes only the match field of a finding, which scrub never reads.
+- mutant: jev_decision_layer.scan.x__run__mutmut_44
+  reason: The log level changes only what is written to stderr, which scrub never reads.
+- mutant: jev_decision_layer.scan.x__run__mutmut_45
+  reason: The log level changes only what is written to stderr, which scrub never reads.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_1
+  reason: A finding or location that is not an object raises AttributeError on the next line, which scrub turns into the same 503 scan.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_4
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_5
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_6
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_55
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_56
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_57
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_82
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_83
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_84
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_105
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_106
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_107
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_28
+  reason: A line number past the last line raises IndexError at the line_starts lookup, which scrub turns into the same 503 scan.
+- mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_85
+  reason: The extra pass can only run on an empty range and can only leave it empty, which the check after the loop refuses the same way.

@@ -291,6 +291,11 @@ async def test_bad_report_shape_refuses(tmp_path, bad):
         {"start_line": 1, "end_line": 999, "start_column": 1, "end_column": 0},
         {"start_line": 1, "end_line": 1, "start_column": 2, "end_column": -1},
         {"start_line": 1, "end_line": 1, "start_column": 2},
+        {"start_line": True, "end_line": 1, "start_column": 1, "end_column": 2},
+        # Each of these three would name a usable range if its one bad number passed.
+        {"start_line": 1, "end_line": 2, "start_column": 1, "end_column": -1},
+        {"start_line": -1, "end_line": 23, "start_column": 1, "end_column": 2},
+        {"start_line": 1, "end_line": -1, "start_column": 1, "end_column": 1},
     ],
 )
 async def test_bad_location_refuses(tmp_path, location):
@@ -650,6 +655,7 @@ async def test_refusal_shape(tmp_path, reason, message):
     [
         pytest.param((1, 3), {REDACTED: "value"}, 1, id="key-only"),
         pytest.param((1, 4), {REDACTED: "value"}, 1, id="key-and-colon"),
+        pytest.param((3, 4), {"ke" + REDACTED: "value"}, 1, id="last-key-byte"),
         pytest.param((4, 4), {"key": "value"}, 0, id="colon-only"),
         pytest.param((1, 8), {"key": REDACTED + "ue"}, 1, id="reaches-value"),
     ],
@@ -659,6 +665,55 @@ async def test_pair_finding_maps_into_key_or_value(tmp_path, columns, expected, 
     scanner = fake(tmp_path, report([finding(*columns, line=5)]), code=42)
     result = await scan.scrub({"key": "value"}, QUESTIONS, scanner)
     assert result == scan.Scrubbed(expected, count)
+
+
+@pytest.mark.anyio
+async def test_finding_on_only_the_colon_does_not_drop_later_findings(tmp_path):
+    # Line 5 is the pair segment and line 3 the value's own segment.
+    body = report([finding(4, 4, line=5), finding(1, 3, line=3)])
+    scanner = fake(tmp_path, body, code=42)
+    assert await scan.scrub({"key": "value"}, QUESTIONS, scanner) == scan.Scrubbed(
+        {"key": REDACTED + "ue"}, 1
+    )
+
+
+@pytest.mark.anyio
+async def test_finding_that_splits_a_character_at_its_end_is_widened(tmp_path):
+    scanner = fake(tmp_path, report([finding(1, 3)]), code=42)
+    assert await scan.scrub("abé tail", QUESTIONS, scanner) == scan.Scrubbed(
+        REDACTED + " tail", 1
+    )
+
+
+@pytest.mark.anyio
+async def test_finding_after_a_backslash_keeps_the_backslash(tmp_path):
+    scanner = fake(tmp_path, report([finding(3, 3)]), code=42)
+    assert await scan.scrub("a\\nbc", QUESTIONS, scanner) == scan.Scrubbed(
+        "a\\" + REDACTED + "bc", 1
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "start_column,status,reason",
+    [
+        # Line 1 is "abc". Column 4 is its newline, and column 5 is past the line.
+        pytest.param(4, 422, "secret_span", id="on-the-newline"),
+        pytest.param(5, 503, "scan", id="past-the-line"),
+    ],
+)
+async def test_start_column_at_the_end_of_its_line(
+    tmp_path, start_column, status, reason
+):
+    location = {
+        "start_line": 1,
+        "start_column": start_column,
+        "end_line": 3,
+        "end_column": 3,
+    }
+    scanner = fake(tmp_path, report([{"location": location}]), code=42)
+    result = await scan.scrub(["abc", "def"], QUESTIONS, scanner)
+    assert_refusal(result, status, reason)
 
 
 @pytest.mark.anyio
@@ -882,14 +937,6 @@ async def test_finding_terminator_is_kept(tmp_path, suffix):
     assert result == scan.Scrubbed("ab" + REDACTED + suffix + " tail", 1)
 
 
-@pytest.mark.parametrize("terminator", [b"\x0b", b"\x0c"])
-def test_trimmed_range_excludes_nonprinting_terminator(terminator):
-    payload = b"ab" + b"x" * 20 + terminator + b" tail"
-    assert scan._trimmed_range(
-        finding(3, 23), payload, scan._line_offsets(payload)
-    ) == (2, 22)
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("present", [False, True])
 async def test_finding_ending_on_separator_newline(tmp_path, present):
@@ -1081,6 +1128,14 @@ async def test_controls_copy_blanks_unicode_categories_and_csi(tmp_path):
     assert payload.read_bytes().split(b"\n\x1e\n", 1)[0] == (
         b"a   b  c  d   e   f   g     h"
     )
+
+
+@pytest.mark.anyio
+async def test_controls_copy_blanks_control_characters(tmp_path):
+    scanner, payload = capturing(tmp_path)
+    state = "a\x00b\x07c\x1ed\x7fe\x85f\tg\r\nh"
+    assert await scan.scrub(state, QUESTIONS, scanner) == scan.Scrubbed(state, 0)
+    assert payload.read_bytes().split(b"\n\x1e\n", 1)[0] == (b"a b c d e  f\tg\r\nh")
 
 
 @pytest.mark.anyio

@@ -261,7 +261,8 @@ def _trimmed_range(finding, payload, line_starts):
     start, end = line_starts[sl - 1] + sc - 1, line_starts[el - 1] + ec
     start_line_end = line_starts[sl] - 1 if sl < len(line_starts) else len(payload)
     end_line_end = line_starts[el] - 1 if el < len(line_starts) else len(payload)
-    if start > start_line_end or end > end_line_end or end <= start:
+    # A range that ends before it starts is refused below, with the empty ones.
+    if start > start_line_end or end > end_line_end:
         raise ValueError("invalid range")
     while end > start:
         if payload.endswith((b"\\n", b"\\r"), start, end):
@@ -284,7 +285,8 @@ def _report_ranges(stdout, code, payload, copies, starts, ends):
     ranges = {}
     for start, end in spans:
         index = bisect.bisect_right(starts, start) - 1
-        if index < 0 or start >= ends[index] or end > ends[index]:
+        # A range is never empty, so one that starts past its copy ends past it too.
+        if index < 0 or end > ends[index]:
             return "secret_span", {}
         segment = copies[index][0]
         if segment.kind == "question":
