@@ -12,4 +12,4 @@ def binary(
     sha256=pin.BETTERLEAKS_SHA256,
     cache_root=None,
 ) -> Path:
-    return Path(os.environ["JEV_BETTERLEAKS"])
+    return Path(os.environ.get("JEV_BETTERLEAKS", "/missing-betterleaks"))

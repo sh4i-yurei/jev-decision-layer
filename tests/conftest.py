@@ -17,11 +17,17 @@ import psycopg
 import pytest
 
 import pg_archive
+import scanner_archive
 
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(scope="session")
+def betterleaks():
+    return scanner_archive.binary()
 
 
 def _make_roles(host):
