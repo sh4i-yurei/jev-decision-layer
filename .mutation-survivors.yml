@@ -218,3 +218,17 @@
   reason: Equivalent. Discarding None leaves each finished request task in the set the drain waits on, and asyncio.wait returns at once for tasks already done, so the drain ends at the same moment and every reply, record and count is the same; only the set's memory grows.
 - mutant: jev_decision_layer.server.x_make_app__mutmut_256
   reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
+- mutant: jev_decision_layer.gate.x__post__mutmut_15
+  reason: Passing None instead of False for follow_redirects has the same redirect behavior in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__post__mutmut_16
+  reason: Omitting follow_redirects uses the same false default in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__post__mutmut_18
+  reason: Passing None instead of False for trust_env has the same proxy behavior in the pinned HTTPX version; the environment-proxy behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__warning__mutmut_9
+  reason: Changing JSON separators changes only insignificant whitespace; the parsed warning object, schema and message are identical.
+- mutant: jev_decision_layer.gate.x__warning__mutmut_11
+  reason: Omitting custom JSON separators changes only insignificant whitespace; the parsed warning object, schema and message are identical.
+- mutant: jev_decision_layer.gate.x__run__mutmut_56
+  reason: Python resolves UTF-8 and utf-8 to the same codec, so the request body bytes are identical.
+- mutant: jev_decision_layer.gate.x__write__mutmut_6
+  reason: Python resolves UTF-8 and utf-8 to the same codec, so output bytes are identical.

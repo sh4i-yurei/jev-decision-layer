@@ -46,6 +46,11 @@ def standin():
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             requests.append((self.path, dict(self.headers), self.rfile.read(length)))
+            if answer.get("redirect") and self.path == "/v1/systemone":
+                self.send_response(307)
+                self.send_header("Location", "/redirected")
+                self.end_headers()
+                return
             if answer.get("delay"):
                 time.sleep(answer["delay"])
             if answer.get("mode") == "hang":
@@ -63,9 +68,12 @@ def standin():
                 except BrokenPipeError:
                     pass
                 return
-            self.send_response(answer["status"])
-            self.end_headers()
-            self.wfile.write(answer["body"])
+            try:
+                self.send_response(answer["status"])
+                self.end_headers()
+                self.wfile.write(answer["body"])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def log_message(self, *_args):
             pass
@@ -94,7 +102,7 @@ def run_gate(monkeypatch, capfd, standin):
     )
     old_handler = signal.getsignal(signal.SIGALRM)
 
-    def run(raw=None, *, settings=None, check=False, args=None):
+    def run(raw=None, *, settings=None, check=False, args=None, use_sys_argv=False):
         if settings:
             for name, value in settings.items():
                 if value is None:
@@ -114,7 +122,13 @@ def run_gate(monkeypatch, capfd, standin):
         monkeypatch.setattr(gate.sys, "stdin", io.TextIOWrapper(source))
         try:
             with pytest.raises(GateExit) as stopped:
-                gate.main(args if args is not None else (["--check"] if check else []))
+                gate.main(
+                    None
+                    if use_sys_argv
+                    else args
+                    if args is not None
+                    else (["--check"] if check else [])
+                )
             captured = capfd.readouterr()
             assert token not in captured.out + captured.err
             return stopped.value.code, captured.out, captured.err
@@ -155,6 +169,13 @@ def test_truth_table(run_gate, scores, code, warning):
     elif warning:
         assert stderr == ""
         parsed = json.loads(stdout)
+        expected = "jev-gate: Jev warns: " + "; ".join(
+            f"{name} {'yes' if scores[('net', 'cred', 'del').index(name)] > 0.7 else 'not settled'}"
+            for name in ("del", "net", "cred")
+            if name in warning
+        )
+        assert parsed["systemMessage"] == expected
+        assert parsed["hookSpecificOutput"]["additionalContext"] == expected
         assert set(parsed) == {"systemMessage", "hookSpecificOutput"}
         assert set(parsed["hookSpecificOutput"]) == {
             "hookEventName",
@@ -193,12 +214,72 @@ def test_request_body_and_headers(run_gate):
     )
 
 
+def test_redirect_is_refused_without_following_it(run_gate):
+    run, answer, requests, _token = run_gate
+    answer["redirect"] = True
+    assert run() == (
+        2,
+        "",
+        "jev-gate: the server refused the request (status 307)\n",
+    )
+    assert [path for path, _headers, _body in requests] == ["/v1/systemone"]
+
+
+def test_environment_proxy_is_ignored_in_process(run_gate, monkeypatch):
+    run, _answer, requests, _token = run_gate
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    assert run() == (0, "", "")
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_slow_answer_respects_total_deadline_in_process(run_gate, check):
+    run, answer, requests, _token = run_gate
+    answer["delay"] = 2
+    if check:
+        answer.update(
+            status=422,
+            body=b'{"error":"refused","refusals":[{"reason":"json"}]}',
+        )
+    started = time.monotonic()
+    code, stdout, stderr = run(check=check, settings={"JEV_GATE_DEADLINE": "1"})
+    assert (code, stdout, stderr) == (
+        2,
+        "",
+        "jev-gate: self-check failed: Jev unavailable, retry later\n"
+        if check
+        else "jev-gate: Jev unavailable, retry later\n",
+    )
+    assert time.monotonic() - started < 2
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("deadline", ["1", "25"])
+def test_alarm_margins_are_armed_in_process(run_gate, monkeypatch, deadline):
+    run, _answer, _requests, _token = run_gate
+    calls = []
+    real_setitimer = signal.setitimer
+
+    def record(which, seconds):
+        calls.append((which, seconds))
+        return real_setitimer(which, seconds)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signal, "setitimer", record)
+        assert run(settings={"JEV_GATE_DEADLINE": deadline}) == (0, "", "")
+    assert calls[:2] == [
+        (signal.ITIMER_REAL, 26),
+        (signal.ITIMER_REAL, int(deadline) + 1),
+    ]
+
+
 @pytest.mark.parametrize("value", [None, "", "bad ", "bad\n", "bad\t", "é"])
 def test_bad_token_denies_without_request(run_gate, value):
     run, _answer, requests, _token = run_gate
     code, stdout, stderr = run(settings={"JEV_GATE_TOKEN": value})
-    assert (code, stdout) == (2, "")
-    assert "JEV_GATE_TOKEN" in stderr
+    assert (code, stdout, stderr) == (2, "", "jev-gate: invalid JEV_GATE_TOKEN\n")
     assert not value or value not in stderr
     assert requests == []
 
@@ -225,8 +306,7 @@ def test_bad_token_denies_without_request(run_gate, value):
 def test_bad_url_denies_without_request(run_gate, value):
     run, _answer, requests, _token = run_gate
     code, stdout, stderr = run(settings={"JEV_GATE_URL": value})
-    assert (code, stdout) == (2, "")
-    assert "JEV_GATE_URL" in stderr
+    assert (code, stdout, stderr) == (2, "", "jev-gate: invalid JEV_GATE_URL\n")
     assert requests == []
 
 
@@ -234,8 +314,11 @@ def test_bad_url_denies_without_request(run_gate, value):
 def test_bad_deadline_denies(run_gate, value):
     run, _answer, requests, _token = run_gate
     code, stdout, stderr = run(settings={"JEV_GATE_DEADLINE": value})
-    assert (code, stdout) == (2, "")
-    assert "JEV_GATE_DEADLINE" in stderr
+    assert (code, stdout, stderr) == (
+        2,
+        "",
+        "jev-gate: invalid JEV_GATE_DEADLINE\n",
+    )
     assert requests == []
 
 
@@ -269,9 +352,85 @@ def test_bad_deadline_denies(run_gate, value):
 def test_bad_input_denies_without_request(run_gate, payload):
     run, _answer, requests, _token = run_gate
     code, stdout, stderr = run(payload)
-    assert (code, stdout) == (2, "")
-    assert stderr.startswith("jev-gate:")
+    assert (code, stdout, stderr) == (2, "", "jev-gate: invalid hook input\n")
     assert requests == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost",
+        "http://localhost:1",
+        "http://127.0.0.1:65535",
+        "https://example.test:1",
+        "https://example.test:65535",
+    ],
+)
+def test_valid_url_boundaries_are_accepted(run_gate, monkeypatch, url):
+    from jev_decision_layer import gate
+
+    monkeypatch.setenv("JEV_GATE_URL", url)
+    assert gate._settings()[0] == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+        "http://user@127.0.0.1",
+        "http://:password@127.0.0.1",
+        "https://example.test?x=1",
+        "https://example.test#part",
+        "http://127.0.0.1:",
+        "http://127.0.0.1/path ",
+    ],
+)
+def test_one_bad_url_part_is_refused(run_gate, url):
+    run, _answer, requests, _token = run_gate
+    assert run(settings={"JEV_GATE_URL": url}) == (
+        2,
+        "",
+        "jev-gate: invalid JEV_GATE_URL\n",
+    )
+    assert requests == []
+
+
+@pytest.mark.parametrize("token", ["!", "~", "!" + "a" * 510 + "~"])
+def test_token_boundaries_are_accepted(run_gate, monkeypatch, token):
+    from jev_decision_layer import gate
+
+    monkeypatch.setenv("JEV_GATE_TOKEN", token)
+    assert gate._settings()[1] == token
+
+
+@pytest.mark.parametrize("token", ["a" * 513, " ", "\x7f"])
+def test_token_outside_boundaries_is_refused(run_gate, token):
+    run, _answer, requests, _old_token = run_gate
+    assert run(settings={"JEV_GATE_TOKEN": token}) == (
+        2,
+        "",
+        "jev-gate: invalid JEV_GATE_TOKEN\n",
+    )
+    assert requests == []
+
+
+@pytest.mark.parametrize("deadline", ["1", "25"])
+def test_deadline_boundaries_are_accepted(run_gate, monkeypatch, deadline):
+    from jev_decision_layer import gate
+
+    monkeypatch.setenv("JEV_GATE_DEADLINE", deadline)
+    assert gate._settings()[2] == int(deadline)
+
+
+def test_exactly_one_mib_of_hook_input_is_accepted(run_gate):
+    run, _answer, requests, _token = run_gate
+    prefix = b'{"tool_input":{"command":"'
+    suffix = b'"}}'
+    raw = prefix + b"x" * (1024 * 1024 - len(prefix) - len(suffix)) + suffix
+    assert len(raw) == 1024 * 1024
+    assert run(raw) == (0, "", "")
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("status", [401, 404, 413, 421, 422, 500, 502, 503, 504])
@@ -347,6 +506,29 @@ def test_self_check_rejects_other_refusal_reason(run_gate):
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"error":"refused"}',
+        b'{"error":"refused","refusals":null}',
+        b'{"error":"refused","refusals":{}}',
+        b'{"error":"refused","refusals":[]}',
+        b'{"error":"refused","refusals":[null]}',
+        b'{"error":"refused","refusals":[{}]}',
+        b'{"error":"refused","refusals":[{"reason":"other"}]}',
+    ],
+)
+def test_self_check_rejects_each_malformed_refusal_shape(run_gate, body):
+    run, answer, requests, _token = run_gate
+    answer.update(status=422, body=body)
+    assert run(check=True) == (
+        2,
+        "",
+        "jev-gate: self-check failed: server not ready\n",
+    )
+    assert len(requests) == 1
+
+
 def test_self_check_requires_token_and_rejects_no_answer(run_gate):
     run, _answer, requests, _token = run_gate
     assert run(check=True, settings={"JEV_GATE_TOKEN": None}) == (
@@ -402,6 +584,29 @@ def test_invalid_arguments_deny(run_gate):
     assert requests == []
 
 
+@pytest.mark.parametrize("args", [[], ["--unexpected"]])
+def test_none_argv_uses_process_arguments(run_gate, monkeypatch, args):
+    from jev_decision_layer import gate
+
+    run, _answer, requests, _token = run_gate
+    monkeypatch.setattr(gate.sys, "argv", ["jev-gate", *args])
+    expected = (0, "", "") if not args else (2, "", "jev-gate: invalid arguments\n")
+    assert run(use_sys_argv=True) == expected
+    assert len(requests) == (0 if args else 1)
+
+
+def test_internal_failure_has_fixed_message_in_process(run_gate, monkeypatch):
+    from jev_decision_layer import wire
+
+    run, _answer, _requests, _token = run_gate
+    monkeypatch.setattr(
+        wire,
+        "body_for",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("secret-marker")),
+    )
+    assert run() == (2, "", "jev-gate: internal failure\n")
+
+
 def test_https_setting_is_accepted_without_a_request(run_gate, monkeypatch):
     from jev_decision_layer import gate
 
@@ -424,6 +629,8 @@ def test_short_write_completes_and_broken_write_is_ignored(monkeypatch):
     chunks = []
 
     def short_write(_fd, data):
+        if len(chunks) > 20:
+            raise OSError("write loop did not advance")
         chunks.append(bytes(data[:2]))
         return min(len(data), 2)
 
@@ -432,9 +639,18 @@ def test_short_write_completes_and_broken_write_is_ignored(monkeypatch):
         gate._write(2, "jev-gate: test")
     assert b"".join(chunks) == b"jev-gate: test\n"
 
+    zero_calls = []
+
+    def zero_write(_fd, _data):
+        zero_calls.append(1)
+        if len(zero_calls) > 2:
+            raise OSError("write loop did not stop")
+        return 0
+
     with monkeypatch.context() as patch:
-        patch.setattr(gate.os, "write", lambda _fd, _data: 0)
+        patch.setattr(gate.os, "write", zero_write)
         gate._write(2, "jev-gate: test")
+    assert len(zero_calls) == 1
 
     with monkeypatch.context() as patch:
         patch.setattr(
