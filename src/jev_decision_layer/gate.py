@@ -116,7 +116,7 @@ async def _post(address, token, deadline, body):
     try:
         async with asyncio.timeout(deadline):
             async with httpx.AsyncClient(
-                trust_env=False, follow_redirects=False
+                trust_env=False, follow_redirects=False, timeout=None
             ) as client:
                 response = await client.post(
                     f"{address}/v1/systemone", headers=headers, content=body

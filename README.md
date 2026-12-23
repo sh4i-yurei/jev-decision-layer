@@ -26,7 +26,7 @@ This JSON is a documented example for a settings file. Set the three hook enviro
 variables in the Claude Code process that loads it. The hook command is in exec form.
 
 ```json
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","timeout":30,"onFailure":"block"}]}]}}
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","args":[],"timeout":30,"onFailure":"block"}]}]}}
 ```
 
 ### Codex example

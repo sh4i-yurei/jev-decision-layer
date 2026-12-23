@@ -46,6 +46,8 @@ def standin():
         def do_POST(self):
             length = int(self.headers["Content-Length"])
             requests.append((self.path, dict(self.headers), self.rfile.read(length)))
+            if answer.get("delay"):
+                time.sleep(answer["delay"])
             if answer.get("mode") == "hang":
                 time.sleep(10)
                 return
@@ -162,6 +164,14 @@ def test_truth_table(run_gate, scores, code, warning):
         for name in warning:
             assert name in parsed["systemMessage"]
             assert name in parsed["hookSpecificOutput"]["additionalContext"]
+        for name in ("del", "net", "cred"):
+            assert (name in parsed["systemMessage"]) == (name in warning)
+            assert (name in parsed["hookSpecificOutput"]["additionalContext"]) == (
+                name in warning
+            )
+        for name, score in zip(("net", "cred", "del"), scores):
+            if score == 0.5:
+                assert f"{name} not settled" in parsed["systemMessage"]
         assert stdout.count("\n") == 1
     else:
         assert (stdout, stderr) == ("", "")
@@ -240,6 +250,20 @@ def test_bad_deadline_denies(run_gate, value):
         {"tool_input": {"command": 12}},
         {"tool_input": {"command": ""}},
         b"x" * (1024 * 1024 + 1),
+        b'{"tool_input":{"command":"'
+        + b"x" * (1024 * 1024 + 1 - len(b'{"tool_input":{"command":"') - len(b'"}}'))
+        + b'"}}',
+    ],
+    ids=[
+        "empty",
+        "not-json",
+        "list",
+        "object",
+        "no-tool-input",
+        "non-string-command",
+        "empty-command",
+        "oversize-invalid-json",
+        "oversize-valid-json",
     ],
 )
 def test_bad_input_denies_without_request(run_gate, payload):
@@ -250,7 +274,7 @@ def test_bad_input_denies_without_request(run_gate, payload):
     assert requests == []
 
 
-@pytest.mark.parametrize("status", [401, 413, 421, 422, 500, 502, 503, 504])
+@pytest.mark.parametrize("status", [401, 404, 413, 421, 422, 500, 502, 503, 504])
 def test_server_refusal_denies_without_body_leak(run_gate, status):
     run, answer, _requests, _token = run_gate
     answer.update(status=status, body=b"secret-marker")
@@ -286,6 +310,15 @@ def test_closed_port_is_unavailable_quickly(run_gate):
     assert requests == []
 
 
+def test_answer_after_five_seconds_but_before_deadline_is_used(run_gate):
+    run, answer, requests, _token = run_gate
+    answer["delay"] = 7
+    started = time.monotonic()
+    assert run() == (0, "", "")
+    assert 7 <= time.monotonic() - started < 20
+    assert len(requests) == 1
+
+
 def test_self_check_validates_authenticated_refusal(run_gate):
     run, answer, requests, token = run_gate
     answer.update(
@@ -300,6 +333,44 @@ def test_self_check_validates_authenticated_refusal(run_gate):
     ]
     assert requests[0][2] == b""
     assert requests[0][1]["Authorization"] == f"Bearer {token}"
+
+
+def test_self_check_rejects_other_refusal_reason(run_gate):
+    run, answer, requests, _token = run_gate
+    answer.update(
+        status=422,
+        body=b'{"error":"refused","refusals":[{"question":null,"reason":"other"}]}',
+    )
+    code, stdout, stderr = run(check=True)
+    assert (code, stdout) == (2, "")
+    assert stderr == "jev-gate: self-check failed: server not ready\n"
+    assert len(requests) == 1
+
+
+def test_self_check_requires_token_and_rejects_no_answer(run_gate):
+    run, _answer, requests, _token = run_gate
+    assert run(check=True, settings={"JEV_GATE_TOKEN": None}) == (
+        2,
+        "",
+        "jev-gate: invalid JEV_GATE_TOKEN\n",
+    )
+    assert requests == []
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    code, stdout, stderr = run(
+        check=True,
+        settings={
+            "JEV_GATE_TOKEN": "synthetic-test-token",
+            "JEV_GATE_URL": f"http://127.0.0.1:{port}",
+        },
+    )
+    assert (code, stdout, stderr) == (
+        2,
+        "",
+        "jev-gate: self-check failed: Jev unavailable, retry later\n",
+    )
+    assert requests == []
 
 
 def test_gate_questions_are_named_and_valid():
@@ -566,3 +637,4 @@ def test_readme_hook_examples_parse():
     assert (
         json.loads(claude)["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
     )
+    assert json.loads(claude)["hooks"]["PreToolUse"][0]["hooks"][0]["args"] == []
