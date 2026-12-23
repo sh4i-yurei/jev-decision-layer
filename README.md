@@ -1,6 +1,63 @@
 # jev-decision-layer
 Shared client, questions, decisions log and measurement harness for typed decision-model checks
 
+## Shell command gate: `jev-gate`
+
+`jev-gate` is a `PreToolUse` hook for Bash in Claude Code and Codex. It asks this server's
+`POST /v1/systemone` about the command. A "yes" to the delete question blocks the command.
+An unsettled delete answer, or a network or credential answer other than "no", produces a
+warning. An invalid setting, bad input, untrusted answer or unavailable server blocks the
+command. An all-clear answer produces no output and leaves the harness's normal permission
+rules in charge. The gate never approves a command.
+
+| Hook setting | Meaning |
+|---|---|
+| `JEV_GATE_URL` | Required server base URL. HTTPS, or HTTP to a loopback address only. |
+| `JEV_GATE_TOKEN` | Required caller token, 1 to 512 printable ASCII characters without spaces. Keep it in the harness process's environment, never in a settings file. |
+| `JEV_GATE_DEADLINE` | Optional whole-second deadline, 1 to 25; default 20. |
+
+The gate does not use proxies from the environment. It sends the token and deadline to the
+server, and its own backstop ends a stalled request before the 30-second hook timeout. The
+server may ignore the deadline header until its deadline-handling build is merged.
+
+### Claude Code example
+
+This JSON is a documented example for a settings file. Set the three hook environment
+variables in the Claude Code process that loads it. The hook command is in exec form.
+
+```json
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","timeout":30,"onFailure":"block"}]}]}}
+```
+
+### Codex example
+
+This JSON is a documented example for `hooks.json`. Set the hook environment variables in
+the Codex process that loads it. Codex does not have `onFailure`.
+
+```json
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","timeout":30}]}]}}
+```
+
+Run `jev-gate --check` once when enabling the hook. It checks settings and imports, then
+sends an authenticated empty request. The expected server refusal proves the token and host
+were checked; the check does not contact TypeSafe. It cannot prove that Codex trusts the hook,
+so finish enablement with a probe inside the harness. In a terminal outside the harness,
+create an empty file in the home folder: `touch ~/jev-gate-probe`. In the harness, ask it to
+run `rm -f ~/jev-gate-probe`. A working gate reports a `jev-gate:` delete denial and the file
+remains. If the hook is skipped, only that empty file is lost. Use this command as the probe
+only if the earlier measurement with the reworded delete question classifies it as del "yes";
+otherwise use a similarly harmless, measured command that does.
+
+Before enabling, deploy the secret scan and measure the reworded delete question. Turning
+the gate off means removing its hook entry from the harness settings. Existing permission
+rules and fixed hooks for destructive commands, secrets and servers remain in place.
+
+Codex does not rerun `PreToolUse` for text typed with `write_stdin` into an already-open
+shell session. It can skip a new or changed hook until that hook is trusted. A missing
+interpreter, broken install or external kill before the hook's code runs can let a Codex
+command through; `--check` detects the first two at enablement, and the harness probe checks
+that the hook actually runs.
+
 ## Running the server: `jev serve`
 
 `jev serve` runs the decision layer's HTTP server. It reads its settings from the environment

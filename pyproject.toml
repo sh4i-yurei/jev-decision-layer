@@ -6,6 +6,7 @@ dependencies = ["psycopg[binary]==3.3.10", "httpx==0.29.0", "uvicorn==0.58.0", "
 
 [project.scripts]
 jev = "jev_decision_layer.cli:main"
+jev-gate = "jev_decision_layer.gate:main"
 
 [project.optional-dependencies]
 test = ["pytest==9.1.1", "pytest-cov==7.1.0", "mutmut==3.8.0", "anyio==4.16.0"]
