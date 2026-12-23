@@ -832,7 +832,9 @@ async def test_large_clean_state(betterleaks, capsys):
     elapsed = time.monotonic() - started
     print(f"case 11 elapsed {elapsed:.3f} s")
     assert result == scan.Scrubbed(state, 0)
-    assert elapsed < scan.TIMEOUT_SECONDS
+    # mutmut's instrumented code under CI load exceeds the limit on changes that alter nothing.
+    if not os.environ.get("MUTANT_UNDER_TEST"):
+        assert elapsed < scan.TIMEOUT_SECONDS
 
 
 @pytest.mark.anyio
