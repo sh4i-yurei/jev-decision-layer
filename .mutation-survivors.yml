@@ -219,11 +219,19 @@
 - mutant: jev_decision_layer.server.x_make_app__mutmut_256
   reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
 - mutant: jev_decision_layer.gate.x__post__mutmut_15
-  reason: Passing None instead of False for follow_redirects has the same redirect behavior in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
-- mutant: jev_decision_layer.gate.x__post__mutmut_16
-  reason: Omitting follow_redirects uses the same false default in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
-- mutant: jev_decision_layer.gate.x__post__mutmut_18
   reason: Passing None instead of False for trust_env has the same proxy behavior in the pinned HTTPX version; the environment-proxy behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__post__mutmut_16
+  reason: Passing None instead of False for follow_redirects has the same redirect behavior in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__post__mutmut_18
+  reason: Omitting follow_redirects uses the same false default in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
+- mutant: jev_decision_layer.gate.x__input__mutmut_2
+  reason: A complete finite stdin stream yields the same bytes with read(None) as with the bounded read; size validation still rejects an oversized payload, and the alarm still stops an unclosed stream. The difference is memory use while reading, which the acceptance and refusal contract does not distinguish.
+- mutant: jev_decision_layer.gate.x__input__mutmut_4
+  reason: Reading one additional byte cannot change which inputs pass the one MiB length check; it changes only the read buffer size by one byte.
+- mutant: jev_decision_layer.gate.x__write__mutmut_14
+  reason: Returning instead of breaking on a zero-length write has the same output and exit behavior because no code follows the loop.
+- mutant: jev_decision_layer.gate.x__run__mutmut_16
+  reason: HTTPX sends the same empty request body for content=None and content=b""; the self-check test requires an empty recorded body.
 - mutant: jev_decision_layer.gate.x__warning__mutmut_9
   reason: Changing JSON separators changes only insignificant whitespace; the parsed warning object, schema and message are identical.
 - mutant: jev_decision_layer.gate.x__warning__mutmut_11

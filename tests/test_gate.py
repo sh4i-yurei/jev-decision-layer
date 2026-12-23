@@ -214,6 +214,22 @@ def test_request_body_and_headers(run_gate):
     )
 
 
+@pytest.mark.parametrize(
+    ("base_path", "expected_path"),
+    [
+        ("/", "/v1/systemone"),
+        ("/baseX/", "/baseX/v1/systemone"),
+    ],
+)
+def test_base_url_trailing_slash_keeps_one_request_path(
+    run_gate, standin, base_path, expected_path
+):
+    run, _answer, requests, _token = run_gate
+    url, _standin_answer, _standin_requests = standin
+    assert run(settings={"JEV_GATE_URL": url + base_path}) == (0, "", "")
+    assert [path for path, _headers, _body in requests] == [expected_path]
+
+
 def test_redirect_is_refused_without_following_it(run_gate):
     run, answer, requests, _token = run_gate
     answer["redirect"] = True
@@ -631,8 +647,9 @@ def test_short_write_completes_and_broken_write_is_ignored(monkeypatch):
     def short_write(_fd, data):
         if len(chunks) > 20:
             raise OSError("write loop did not advance")
-        chunks.append(bytes(data[:2]))
-        return min(len(data), 2)
+        limit = 1 if not chunks else 2
+        chunks.append(bytes(data[:limit]))
+        return min(len(data), limit)
 
     with monkeypatch.context() as patch:
         patch.setattr(gate.os, "write", short_write)
