@@ -232,6 +232,12 @@
   reason: Returning instead of breaking on a zero-length write has the same output and exit behavior because no code follows the loop.
 - mutant: jev_decision_layer.gate.x__run__mutmut_16
   reason: HTTPX sends the same empty request body for content=None and content=b""; the self-check test requires an empty recorded body.
+- mutant: jev_decision_layer.gate.x__settings__mutmut_14
+  reason: Combining the parsed query and fragment checks with and cannot admit either one; the later literal question-mark and hash checks independently reject every URL with those delimiters.
+- mutant: jev_decision_layer.gate.x__settings__mutmut_15
+  reason: Combining the password and query checks with and cannot admit either one; a URL password has a non-None username, and a query has a literal question mark, both rejected by separate checks.
+- mutant: jev_decision_layer.gate.x__settings__mutmut_40
+  reason: Raising the explicit upper port bound from 65535 to 65536 does not admit port 65536 because urlsplit's parts.port raises ValueError first; the gate catches it and denies the URL.
 - mutant: jev_decision_layer.gate.x__warning__mutmut_9
   reason: Changing JSON separators changes only insignificant whitespace; the parsed warning object, schema and message are identical.
 - mutant: jev_decision_layer.gate.x__warning__mutmut_11

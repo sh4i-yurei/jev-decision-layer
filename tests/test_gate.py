@@ -525,6 +525,9 @@ def test_self_check_rejects_other_refusal_reason(run_gate):
 @pytest.mark.parametrize(
     "body",
     [
+        b"[]",
+        b"null",
+        b'"not-an-object"',
         b'{"error":"refused"}',
         b'{"error":"refused","refusals":null}',
         b'{"error":"refused","refusals":{}}',
