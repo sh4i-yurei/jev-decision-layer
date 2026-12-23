@@ -3,7 +3,6 @@
 import asyncio
 import bisect
 import re
-import string
 import tempfile
 import unicodedata
 from dataclasses import dataclass
@@ -18,10 +17,15 @@ REDACTION = "[REDACTED]"
 SEQUENCE = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\[|\x1b[\]PX^_]|\x1b\\|\x1b[ -/]*[0-~]"
 )
-WHITESPACE = frozenset(" \t\n\r")
-TOKEN = frozenset(string.ascii_letters + string.digits + "_-")
-VALUE = TOKEN | frozenset(".+/=")
-URI = TOKEN | frozenset(".~:/@+")
+
+def _outside(alphabet: str) -> re.Pattern:
+    """Runs of characters an alphabet copy blanks: not in it, and not whitespace."""
+    return re.compile(rf"[^{alphabet} \t\n\r]+")
+
+
+NOT_TOKEN = _outside(r"A-Za-z0-9_\-")
+NOT_VALUE = _outside(r"A-Za-z0-9_\-.+/=")
+NOT_URI = _outside(r"A-Za-z0-9_\-.~:/@+")
 TERMINATORS = b" \t\r\n\x0b\x0c\"'`;)&"
 
 
@@ -80,11 +84,10 @@ def _collect(state, questions):
         action, value, parent, slot = tasks.pop()
         if action == "pair":
             key, child = parent
-            if isinstance(child, _Target) and child.text:
-                prefix = len((key.text + ": ").encode("utf-8"))
-                segments.append(
-                    _Segment(key.text + ": " + child.text, "pair", child, key, prefix)
-                )
+            prefix = len((key.text + ": ").encode("utf-8"))
+            segments.append(
+                _Segment(key.text + ": " + child.text, "pair", child, key, prefix)
+            )
             continue
         if isinstance(value, str):
             target = _Target(value, value)
@@ -110,8 +113,7 @@ def _collect(state, questions):
             parent[slot] = value
     for value in _question_strings(questions):
         personal |= "50_Personal" in value
-        if value:
-            segments.append(_Segment(value, "question"))
+        segments.append(_Segment(value, "question"))
     return root[0], segments, personal
 
 
@@ -119,32 +121,23 @@ def _spaces(value: str) -> str:
     return " " * len(value.encode("utf-8"))
 
 
+def _hidden(char: str) -> bool:
+    category = unicodedata.category(char)
+    return (
+        (category == "Cc" and char not in "\t\n\r")
+        or category in ("Cf", "Zl", "Zp")
+        or (category == "Zs" and char != " ")
+    )
+
+
+def _blank(match: re.Match) -> str:
+    return _spaces(match.group())
+
+
 def _controls(value: str) -> str:
-    value = SEQUENCE.sub(lambda match: _spaces(match.group()), value)
-    output = []
-    for char in value:
-        category = unicodedata.category(char)
-        if (
-            (category == "Cc" and char not in "\t\n\r")
-            or category in ("Cf", "Zl", "Zp")
-            or (category == "Zs" and char != " ")
-        ):
-            output.append(_spaces(char))
-        else:
-            output.append(char)
-    return "".join(output)
-
-
-def _alphabet(value: str, allowed: frozenset[str], *, value_copy=False) -> str:
-    output = []
-    for char in value:
-        if value_copy and char == ":":
-            output.append("=")
-        elif char in allowed or char in WHITESPACE:
-            output.append(char)
-        else:
-            output.append(_spaces(char))
-    return "".join(output)
+    value = SEQUENCE.sub(_blank, value)
+    hidden = {ord(char): _spaces(char) for char in set(value) if _hidden(char)}
+    return value.translate(hidden)
 
 
 def _payload(segments):
@@ -155,11 +148,11 @@ def _payload(segments):
             if family == 0:
                 part = plain
             elif family == 1:
-                part = _alphabet(plain, TOKEN)
+                part = NOT_TOKEN.sub(_blank, plain)
             elif family == 2:
-                part = _alphabet(plain, VALUE, value_copy=True)
+                part = NOT_VALUE.sub(_blank, plain.replace(":", "="))
             else:
-                part = _alphabet(plain, URI)
+                part = NOT_URI.sub(_blank, plain)
             encoded = part.encode("utf-8")
             copies.append((segment, encoded))
             starts.append(cursor)
@@ -176,12 +169,15 @@ async def _wait_after_kill(process):
         except ProcessLookupError:
             pass
     waiter = asyncio.create_task(process.wait())
+    cancelled = None
     while not waiter.done():
         try:
             await asyncio.shield(waiter)
-        except asyncio.CancelledError:
-            asyncio.current_task().uncancel()
+        except asyncio.CancelledError as exc:
+            cancelled = exc
     await waiter
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _run(scanner: Path, payload: bytes):
@@ -221,7 +217,7 @@ def _line_offsets(payload: bytes):
     return starts
 
 
-def _report_ranges(stdout, code, payload, copies, starts, ends):
+def _report_findings(stdout, code, payload):
     try:
         report = wire.parse_json(stdout)
     except wire.ReplyError as exc:
@@ -242,41 +238,51 @@ def _report_ranges(stdout, code, payload, copies, starts, ends):
         or (code == 42) != bool(findings)
     ):
         raise ValueError("invalid scan result")
+    return findings
+
+
+def _trimmed_range(finding, payload, line_starts):
+    if not isinstance(finding, dict) or not isinstance(finding.get("location"), dict):
+        raise ValueError("invalid finding")
+    location = finding["location"]
+    sl, el = location.get("start_line"), location.get("end_line")
+    sc, ec = location.get("start_column"), location.get("end_column", 0)
+    if (
+        type(sl) is not int
+        or type(el) is not int
+        or type(sc) is not int
+        or type(ec) is not int
+        or min(sl, el, sc) < 1
+        or ec < 0
+        or sl > len(line_starts)
+        or el > len(line_starts)
+    ):
+        raise ValueError("invalid location")
+    start, end = line_starts[sl - 1] + sc - 1, line_starts[el - 1] + ec
+    start_line_end = line_starts[sl] - 1 if sl < len(line_starts) else len(payload)
+    end_line_end = line_starts[el] - 1 if el < len(line_starts) else len(payload)
+    if start > start_line_end or end > end_line_end or end <= start:
+        raise ValueError("invalid range")
+    while end > start:
+        if payload.endswith((b"\\n", b"\\r"), start, end):
+            end -= 2
+        elif payload[end - 1] in TERMINATORS:
+            end -= 1
+        else:
+            break
+    if end <= start:
+        raise ValueError("empty trimmed range")
+    return start, end
+
+
+def _report_ranges(stdout, code, payload, copies, starts, ends):
+    findings = _report_findings(stdout, code, payload)
     line_starts = _line_offsets(payload)
+    # Every finding is checked before any is mapped: one bad finding means the
+    # report can't be trusted, whatever an earlier finding would have refused.
+    spans = [_trimmed_range(finding, payload, line_starts) for finding in findings]
     ranges = {}
-    for finding in findings:
-        if not isinstance(finding, dict) or not isinstance(
-            finding.get("location"), dict
-        ):
-            raise ValueError("invalid finding")
-        location = finding["location"]
-        sl, el = location.get("start_line"), location.get("end_line")
-        sc, ec = location.get("start_column"), location.get("end_column", 0)
-        if (
-            type(sl) is not int
-            or type(el) is not int
-            or type(sc) is not int
-            or type(ec) is not int
-            or min(sl, el, sc) < 1
-            or ec < 0
-            or sl > len(line_starts)
-            or el > len(line_starts)
-        ):
-            raise ValueError("invalid location")
-        start, end = line_starts[sl - 1] + sc - 1, line_starts[el - 1] + ec
-        start_line_end = line_starts[sl] - 1 if sl < len(line_starts) else len(payload)
-        end_line_end = line_starts[el] - 1 if el < len(line_starts) else len(payload)
-        if start > start_line_end or end > end_line_end or end <= start:
-            raise ValueError("invalid range")
-        while end > start:
-            if payload[start:end].endswith((b"\\n", b"\\r")):
-                end -= 2
-            elif payload[end - 1] in TERMINATORS:
-                end -= 1
-            else:
-                break
-        if end <= start:
-            raise ValueError("empty trimmed range")
+    for start, end in spans:
         index = bisect.bisect_right(starts, start) - 1
         if index < 0 or start >= ends[index] or end > ends[index]:
             return "secret_span", {}
@@ -295,8 +301,7 @@ def _report_ranges(stdout, code, payload, copies, starts, ends):
                 continue
         else:
             target = segment.target
-        if x < y:
-            ranges.setdefault(target, []).append((x, y))
+        ranges.setdefault(target, []).append((x, y))
     return None, ranges
 
 

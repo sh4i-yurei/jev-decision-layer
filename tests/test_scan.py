@@ -1015,3 +1015,30 @@ async def test_kill_finding_no_process_is_ignored(tmp_path, monkeypatch):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+@pytest.mark.anyio
+async def test_alphabet_copies_keep_whitespace_and_write_colons(tmp_path):
+    scanner, payload = capturing(tmp_path)
+    state = "a:b\tc\r\nd é"
+    assert await scan.scrub(state, QUESTIONS, scanner) == scan.Scrubbed(state, 0)
+    parts = payload.read_bytes().split(b"\n\x1e\n")
+    size = len(parts) // 4
+    assert [parts[family * size] for family in range(4)] == [
+        "a:b\tc\r\nd é".encode(),
+        b"a b\tc\r\nd   ",
+        b"a=b\tc\r\nd   ",
+        b"a:b\tc\r\nd   ",
+    ]
+
+
+@pytest.mark.anyio
+async def test_timeout_after_the_scanner_has_exited(tmp_path, monkeypatch):
+    """A child keeps the pipes open, so there's no process left to kill."""
+    monkeypatch.setattr(scan, "TIMEOUT_SECONDS", 0.5)
+    scanner = scripted(
+        tmp_path,
+        "import subprocess, sys\nsys.stdin.buffer.read()\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n",
+    )
+    assert_refusal(await scan.scrub("plain", QUESTIONS, scanner), 503, "scan")
