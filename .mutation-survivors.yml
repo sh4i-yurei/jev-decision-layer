@@ -332,3 +332,23 @@
   reason: A line number past the last line raises IndexError at the line_starts lookup, which scrub turns into the same 503 scan.
 - mutant: jev_decision_layer.scan.x__trimmed_range__mutmut_85
   reason: The extra pass can only run on an empty range and can only leave it empty, which the check after the loop refuses the same way.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_4
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_5
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_44
+  reason: A segment's kind is only compared with "question" and "pair", so any other label behaves like state.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_49
+  reason: A segment's kind is only compared with "question" and "pair", so any other label behaves like state.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_50
+  reason: A segment's kind is only compared with "question" and "pair", so any other label behaves like state.
+- mutant: jev_decision_layer.scan.x__collect__mutmut_69
+  reason: A task's action is only compared with "pair", so any other label is handled as a visit.
+- mutant: jev_decision_layer.scan.x__hidden__mutmut_28
+  reason: Excluding a different string makes a plain space count as hidden, and replacing a space with one space leaves the text unchanged.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_65
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__report_findings__mutmut_66
+  reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
+- mutant: jev_decision_layer.scan.x__run__mutmut_21
+  reason: D7. --no-banner changes only what the scanner writes to stderr, which scrub never reads.

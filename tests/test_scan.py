@@ -219,6 +219,7 @@ async def test_equal_redacted_keys_refuse(betterleaks):
     [
         ({"deep": [1, {"x": "notes/50_Personal/x.md"}]}, QUESTIONS),
         ({"notes/50_Personal/x.md": 1}, QUESTIONS),
+        (["notes/50_Personal/x.md", "ordinary"], QUESTIONS),
         ({"ok": 1}, QuestionSet({"safe": Noul(true="notes/50_Personal/x.md")})),
     ],
 )
