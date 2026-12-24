@@ -3,6 +3,8 @@
 import asyncio
 import bisect
 import contextvars
+import hashlib
+import os
 import re
 import tempfile
 import unicodedata
@@ -10,7 +12,7 @@ from concurrent.futures import Executor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import intake, wire
+from . import intake, pin, wire
 from .questions import Choice, QuestionSet
 
 TIMEOUT_SECONDS = 5
@@ -19,6 +21,7 @@ REDACTION = "[REDACTED]"
 SEQUENCE = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b\[|\x1b[\]PX^_]|\x1b\\|\x1b[ -/]*[0-~]"
 )
+
 
 def _outside(alphabet: str) -> re.Pattern:
     """Runs of characters an alphabet copy blanks: not in it, and not whitespace."""
@@ -162,6 +165,23 @@ def _payload(segments):
             ends.append(cursor)
             cursor += len(SEPARATOR)
     return SEPARATOR.join(part for _, part in copies), copies, starts, ends
+
+
+class ScannerError(Exception):
+    """The scanner is missing or isn't the pinned build."""
+
+
+def check_scanner(scanner: Path) -> None:
+    """Raise ScannerError unless `scanner` is the pinned binary and can be run."""
+    try:
+        if scanner.is_file() and os.access(scanner, os.X_OK):
+            with scanner.open("rb") as binary:
+                digest = hashlib.file_digest(binary, "sha256").hexdigest()
+            if digest == pin.BETTERLEAKS_SHA256:
+                return
+    except OSError:
+        pass
+    raise ScannerError(scanner)
 
 
 async def _wait_after_kill(process):

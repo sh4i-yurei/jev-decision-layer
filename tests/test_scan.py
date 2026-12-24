@@ -651,7 +651,7 @@ async def test_refusal_shape(tmp_path, reason, message):
         scanner = fake(tmp_path, report([finding(1, 3)]), code=42)
     result = await scan.scrub(state, QUESTIONS, scanner)
     assert isinstance(result, intake.Refused)
-    assert result.record_text() == f'[{{"question":null,"reason":"{reason}"}}]'
+    assert result.record_text() == f'[{{"reason":"{reason}"}}]'
     assert json.dumps(message)[1:-1] in result.response_body()
 
 
@@ -916,7 +916,7 @@ async def test_cross_segment_finding_refuses(tmp_path):
         fake(tmp_path, report([{"location": location}]), code=42),
     )
     assert_refusal(result, 422, "secret_span")
-    assert result.record_text() == '[{"question":null,"reason":"secret_span"}]'
+    assert result.record_text() == '[{"reason":"secret_span"}]'
 
 
 @pytest.mark.anyio
