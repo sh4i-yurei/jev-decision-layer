@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!requirements.lock
+!build-requirements.lock
+!src
+!tests/pinned_archive.py
+!tests/scanner_archive.py
+**/__pycache__

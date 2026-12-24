@@ -101,3 +101,55 @@ A server stopped by SIGTERM ends by that signal rather than with exit 0, so a sh
 
 A caller that hangs up before its answer is recorded as `abandoned`, and `GET /healthz` reports how
 many requests were abandoned since the process started.
+
+### Container image
+
+The `Dockerfile` builds one image that holds the server, its commands and the pinned scanner. It
+runs as user 10001 and works on a read-only file system.
+
+```
+docker build -t jev .
+```
+
+The image runs `jev serve` by default. Give any other command as arguments:
+
+```
+docker run --init --read-only --tmpfs /tmp -p 127.0.0.1:8470:8470 --env-file server.env jev
+docker run --rm --init --read-only --tmpfs /tmp --env-file migrate.env jev migrate
+docker run --rm --init --read-only --tmpfs /tmp --env-file migrate.env jev purge
+```
+
+The env files hold the settings the commands read from their environment, such as `PGHOST`,
+`PGUSER` and, for the server, `JEV_HOST` and `TYPESAFE_API_KEY`. In a container the server also
+needs `JEV_BIND=0.0.0.0` for a published port to reach it.
+
+- **Run it with an init,** `--init`, or `RunInit=true` in a Quadlet file. The image holds none, and
+  without one the server doesn't stop as described above. The one-shot commands need it too,
+  because Linux ignores a stop signal sent to a container's first process unless the program
+  handles it.
+- **Give it a writable `/tmp`.** Without one the server starts and `/healthz` answers 200, but
+  every request is refused with 503 because the secret scan can't run.
+- **Set timeouts for the one-shot commands,** so a blocked `migrate` or `purge` ends with an error
+  instead of waiting: `PGOPTIONS='-c lock_timeout=10s -c statement_timeout=5min'`.
+
+The image has tests of its own in `image_tests/`, which the ordinary suite doesn't run. They need
+the test dependencies and a container program. With Docker:
+
+```
+JEV_IMAGE=jev python -m pytest -o faulthandler_timeout=600 image_tests
+```
+
+With Podman, name it in `JEV_CONTAINER`:
+
+```
+podman build -t jev .
+JEV_IMAGE=localhost/jev JEV_CONTAINER=podman python -m pytest -o faulthandler_timeout=600 image_tests
+```
+
+The image installs only what `requirements.lock` and `build-requirements.lock` list, by hash.
+Regenerate both after changing a dependency:
+
+```
+uv pip compile -q --generate-hashes --python-version 3.12 --python-platform x86_64-unknown-linux-gnu pyproject.toml -o requirements.lock
+echo 'uv_build>=0.11,<0.12' | uv pip compile -q --generate-hashes --python-version 3.12 - -o build-requirements.lock
+```
