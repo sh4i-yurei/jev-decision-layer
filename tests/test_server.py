@@ -1265,7 +1265,7 @@ def test_case_28_grace_setting(monkeypatch):
 
 
 def hang_up_messages(where, body):
-    """The ASGI messages of a caller who leaves mid-body or mid-forward."""
+    """The ASGI messages of a caller who leaves mid-body, mid-scan or mid-forward."""
     if where == "mid-body":
         first = {"type": "http.request", "body": body[:10], "more_body": True}
     else:
@@ -1274,9 +1274,9 @@ def hang_up_messages(where, body):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-forward"])
+@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
 async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
-    pg_db, monkeypatch, where
+    pg_db, monkeypatch, tmp_path, where
 ):
     # Requirements 2 and 3: a caller who leaves is sent nothing, even when a
     # stop cancels the handler while the abandoned record is still being
@@ -1286,18 +1286,22 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     body, _, _ = accepted_request()
     incoming = iter(hang_up_messages(where, body))
     hang = Hanging()
+    scanner = holding(tmp_path) if where == "mid-scan" else None
     sent = []
 
     async def receive():
         message = next(incoming)
-        if where == "mid-forward" and message["type"] == "http.disconnect":
-            await settled(hang.started)
+        if message["type"] == "http.disconnect":
+            if where == "mid-scan":
+                await scanners_started(tmp_path, 1)
+            elif where == "mid-forward":
+                await settled(hang.started)
         return message
 
     async def send(message):
         sent.append(message)
 
-    async with prepared(pg_db, monkeypatch, hang) as (app, token):
+    async with prepared(pg_db, monkeypatch, hang, scanner=scanner) as (app, token):
         scope = {
             "type": "http",
             "method": "POST",
@@ -1322,15 +1326,16 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-forward"])
+@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
 async def test_each_hang_up_counts_once_and_logs_no_error(
-    pg_db, monkeypatch, caplog, where
+    pg_db, monkeypatch, caplog, tmp_path, where
 ):
     # Requirements 2, 3 and 6: every caller who leaves adds one to the count
     # /healthz reports, and leaving is an ordinary end, not an application error.
     hang = Hanging()
     body, _, _ = accepted_request()
-    async with prepared(pg_db, monkeypatch, hang) as (app, token):
+    scanner = holding(tmp_path) if where == "mid-scan" else None
+    async with prepared(pg_db, monkeypatch, hang, scanner=scanner) as (app, token):
         async with served(app, grace=1) as server:
             for count in (1, 2):
                 hang.started.clear()
@@ -1338,7 +1343,10 @@ async def test_each_hang_up_counts_once_and_logs_no_error(
                     _, writer = await open_raw(server.port, token, len(body), body[:10])
                 else:
                     _, writer = await open_raw(server.port, token, len(body), body)
-                    await settled(hang.started)
+                    if where == "mid-scan":
+                        await scanners_started(tmp_path, count)
+                    else:
+                        await settled(hang.started)
                 await hang_up(writer)
                 await stored_rows(pg_db, count)
             assert await health(server.port) == (200, {"status": "ok", "abandoned": 2})
@@ -1929,3 +1937,64 @@ async def test_scan_case_13_cancelled_scans_do_not_stack_up_threads(pg_db, monke
             release.set()
         assert (await read_answer(reader))[0] == 200
         await hang_up(writer)
+
+
+@pytest.mark.anyio
+async def test_scan_case_6_a_stop_waits_for_the_cancelled_scan_to_end(
+    pg_db, monkeypatch
+):
+    # Requirement 7: the scan has finished leaving before the stop is recorded.
+    started, cleaned = asyncio.Event(), asyncio.Event()
+    cleaned_at_write = []
+
+    async def slow_to_leave(state, questions, scanner, pool=None):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.5)
+            cleaned.set()
+
+    original = decisions.write
+
+    async def noting(conn, record):
+        cleaned_at_write.append((record.error, cleaned.is_set()))
+        return await original(conn, record)
+
+    monkeypatch.setattr(scan, "scrub", slow_to_leave)
+    monkeypatch.setattr(decisions, "write", noting)
+    async with scanning(pg_db, monkeypatch, Hanging()) as (server, token, _):
+        reader, writer = await open_request(server, token, request())
+        await settled(started)
+        await stop(server)
+        status, _, _ = await read_answer(reader)
+        await hang_up(writer)
+    assert (status, cleaned_at_write) == (503, [("server stopping", True)])
+
+
+@pytest.mark.anyio
+async def test_scan_case_3_a_refusal_leaves_no_receive_waiting(pg_db, monkeypatch):
+    # Requirement 4. uvicorn ends a waiting receive() itself once the answer is
+    # sent, so the app is driven directly.
+    body = request(state="notes/50_Personal/x.md")
+    incoming = iter([{"type": "http.request", "body": body, "more_body": False}])
+    cancelled = asyncio.Event()
+    sent = []
+
+    async def receive():
+        message = next(incoming, None)
+        if message is not None:
+            return message
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def send(message):
+        sent.append(message)
+
+    async with prepared(pg_db, monkeypatch, Hanging()) as (app, token):
+        await asyncio.wait_for(app(post_scope(token), receive, send), 10)
+        await asyncio.wait_for(cancelled.wait(), 1)
+    assert sent[0]["status"] == 422

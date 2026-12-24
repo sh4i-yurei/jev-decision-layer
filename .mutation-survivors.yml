@@ -357,8 +357,8 @@
 - mutant: jev_decision_layer.server.x_make_app__mutmut_48
   reason: Executor.shutdown only tests whether wait is true, so None and False both return without waiting.
 - mutant: jev_decision_layer.server.x_make_app__mutmut_286
-  reason: The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it.
+  reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.server.x_make_app__mutmut_287
-  reason: The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it.
+  reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.scan.x_check_scanner__mutmut_15
   reason: hashlib takes a digest name in either case, so SHA256 and sha256 give the same digest.
