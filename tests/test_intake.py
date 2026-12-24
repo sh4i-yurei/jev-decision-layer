@@ -166,6 +166,16 @@ def test_case_4_the_body_rows():
     )
 
 
+def test_scan_case_8_an_infinite_number_is_still_refused():
+    from jev_decision_layer import intake
+
+    body = request().replace(b'{"diff": "x"}', b"1e999")
+    assert b"1e999" in body
+    assert intake.check_body(body, None) == intake.Refused(
+        422, (request_refusal("json"),)
+    )
+
+
 def test_case_5_deep_nesting():
     from jev_decision_layer import intake
 
