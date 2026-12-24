@@ -352,3 +352,5 @@
   reason: Only the ValueError message changes. scrub turns every such error into 503 scan and never reads the message.
 - mutant: jev_decision_layer.scan.x__run__mutmut_21
   reason: D7. --no-banner changes only what the scanner writes to stderr, which scrub never reads.
+- mutant: jev_decision_layer.scan.x__in_thread__mutmut_6
+  reason: The function runs in the pool without the copy of the caller's context. Neither _prepare nor _finish, nor anything they call, reads a context variable, so scrub returns the same result either way.
