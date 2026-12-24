@@ -22,3 +22,6 @@ pytest_add_cli_args_test_selection = ["tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A scan that loops in a worker thread can only be stopped by ending the run.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true

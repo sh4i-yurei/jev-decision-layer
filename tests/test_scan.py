@@ -5,10 +5,11 @@ import json
 import os
 import random
 import re
-import signal
 import string
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -18,21 +19,6 @@ from jev_decision_layer.questions import Choice, Noul, QuestionSet
 
 REDACTED = "[REDACTED]"
 QUESTIONS = QuestionSet({"safe": Noul(instructions="Is this safe?")})
-
-
-@pytest.fixture(autouse=True)
-def stop_a_test_that_never_returns():
-    # A broken loop bound in the scan spins forever. Whichever test meets it
-    # must fail; pytest.fail is not an Exception, so scrub cannot turn it into
-    # a refusal.
-    def expired(signum, frame):
-        pytest.fail("the test did not finish within 30 s")
-
-    previous = signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(signal.ITIMER_REAL, 30)
-    yield
-    signal.setitimer(signal.ITIMER_REAL, 0)
-    signal.signal(signal.SIGALRM, previous)
 
 
 def random_text(seed, length):
@@ -1173,8 +1159,11 @@ async def test_second_cancellation_during_reap_waits_for_scanner(tmp_path, monke
         killed = False
         reaped = False
 
-        async def communicate(self, payload):
-            await asyncio.Future()
+        async def communicate(self, payload=None):
+            if payload is not None:
+                await asyncio.Future()
+            await self.wait()
+            return b"", b""
 
         def kill(self):
             self.killed = True
@@ -1232,3 +1221,107 @@ async def test_timeout_after_the_scanner_has_exited(tmp_path, monkeypatch):
         "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n",
     )
     assert_refusal(await scan.scrub("plain", QUESTIONS, scanner), 503, "scan")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel", [False, True], ids=["timed_out", "cancelled"])
+async def test_killed_scanner_with_backed_up_output_ends(tmp_path, monkeypatch, cancel):
+    scanner = scripted(
+        tmp_path,
+        "import os, sys\nsys.stdin.buffer.read()\n"
+        "while True:\n    os.write(1, b'x' * 65536)\n",
+    )
+    monkeypatch.setattr(scan, "TIMEOUT_SECONDS", 5 if cancel else 1)
+    started = []
+    start = asyncio.create_subprocess_exec
+    kill = asyncio.subprocess.Process.kill
+
+    async def record(*args, **kwargs):
+        started.append(await start(*args, **kwargs))
+        return started[-1]
+
+    def late_kill(process):
+        # Nobody reads in this gap, so the pipe is backed up when the kill lands.
+        asyncio.get_running_loop().call_later(0.2, kill, process)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record)
+    monkeypatch.setattr(asyncio.subprocess.Process, "kill", late_kill)
+    task = asyncio.create_task(scan.scrub("plain", QUESTIONS, scanner))
+    try:
+        if cancel:
+            await asyncio.sleep(1)
+            task.cancel()
+        done, _ = await asyncio.wait([task], timeout=4)
+        assert done, "scrub never returned"
+    finally:
+        # Reading the pipes frees a stuck wait, so a failing run still ends.
+        for process in started:
+            await process.communicate()
+        await asyncio.wait([task])
+    if cancel:
+        assert task.cancelled()
+    else:
+        assert_refusal(task.result(), 503, "scan")
+
+
+# Reports one finding on each "zz" in the first copy of the payload.
+FINDING_ON_EACH = (
+    "json.dumps((lambda found: {'schema_version': '1', 'findings': found, 'scan': "
+    "{'state': 'complete', 'bytes_scanned': len(p), 'num_findings': len(found)}})"
+    "([{'location': {'start_line': 2 * i + 1, 'end_line': 2 * i + 1, "
+    "'start_column': 1, 'end_column': 2}} "
+    "for i in range(p.split(b'\\n').index(b'end') // 2)]))"
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "state, finds, count",
+    [
+        (["a"] * 50_000, False, 0),
+        ([[]] * 300_000, False, 0),
+        (["zz"] * 40_000 + ["end"], True, 40_000),
+    ],
+    ids=["short_strings", "empty_lists", "findings"],
+)
+async def test_loop_thread_does_little_of_the_work(tmp_path, state, finds, count):
+    scanner = (
+        reporting(tmp_path, FINDING_ON_EACH) if finds else fake(tmp_path, report())
+    )
+    # CPU time, so that other work on the machine doesn't change the share.
+    loop, whole = time.thread_time(), time.process_time()
+    result = await scan.scrub(state, QUESTIONS, scanner)
+    loop, whole = time.thread_time() - loop, time.process_time() - whole
+    assert result.replacements == count
+    assert loop / whole < 0.25, f"the loop's thread used {loop:.2f} of {whole:.2f} s"
+
+
+def test_scan_uses_only_the_given_pool(tmp_path):
+    # Its own event loop, because this shuts the loop's default pool down.
+    async def run():
+        shut = ThreadPoolExecutor(1)
+        shut.shutdown()
+        asyncio.get_running_loop().set_default_executor(shut)
+        with ThreadPoolExecutor(1) as pool:
+            return await scan.scrub(["a"], QUESTIONS, fake(tmp_path, report()), pool)
+
+    assert asyncio.run(run()) == scan.Scrubbed(["a"], 0)
+
+
+@pytest.mark.anyio
+async def test_cancelled_scan_does_not_wait_for_its_thread(tmp_path):
+    release = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        busy = pool.submit(release.wait)
+        try:
+            task = asyncio.create_task(
+                scan.scrub(["a"], QUESTIONS, fake(tmp_path, report()), pool)
+            )
+            await asyncio.sleep(0.1)
+            assert not task.done()
+            task.cancel()
+            await asyncio.wait([task], timeout=1)
+            assert task.cancelled()
+            assert not busy.done()
+        finally:
+            release.set()

@@ -2,9 +2,11 @@
 
 import asyncio
 import bisect
+import contextvars
 import re
 import tempfile
 import unicodedata
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -168,7 +170,9 @@ async def _wait_after_kill(process):
             process.kill()
         except ProcessLookupError:
             pass
-    waiter = asyncio.create_task(process.wait())
+    # wait() ends only once the pipes are closed, and a pipe that backed up
+    # before the kill closes only when it is read. communicate() reads both.
+    waiter = asyncio.create_task(process.communicate())
     cancelled = None
     while not waiter.done():
         try:
@@ -361,21 +365,14 @@ def _rebuild(node):
     return root[0]
 
 
-async def scrub(
-    state: object, questions: QuestionSet, scanner: Path
-) -> Scrubbed | intake.Refused:
+def _prepare(state, questions):
+    node, segments, personal = _collect(state, questions)
+    return node, None if personal else _payload(segments)
+
+
+def _finish(node, code, stdout, payload, copies, starts, ends):
     try:
-        node, segments, personal = _collect(state, questions)
-        if personal:
-            return intake.request_refusal(422, "personal_path")
-        payload, copies, starts, ends = _payload(segments)
-    except UnicodeEncodeError:
-        return intake.request_refusal(422, "json")
-    try:
-        code, stdout = await _run(scanner, payload)
         reason, ranges = _report_ranges(stdout, code, payload, copies, starts, ends)
-    except asyncio.CancelledError:
-        raise
     except Exception:
         return intake.request_refusal(503, "scan")
     if reason is not None:
@@ -386,3 +383,37 @@ async def scrub(
     except ValueError:
         return intake.request_refusal(422, "secret_key")
     return Scrubbed(result, count)
+
+
+async def _in_thread(pool, function, *args):
+    """asyncio.to_thread, in the caller's pool."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        pool, context.run, function, *args
+    )
+
+
+async def scrub(
+    state: object,
+    questions: QuestionSet,
+    scanner: Path,
+    pool: Executor | None = None,
+) -> Scrubbed | intake.Refused:
+    """Return the state with its secrets replaced, or why it can't be sent.
+
+    The work on either side of the scanner runs in `pool`, or in the event
+    loop's default pool when it is None. A cancelled call raises at once, but
+    a thread it had started runs on and keeps its place in the pool until it
+    finishes; its result is dropped.
+    """
+    try:
+        node, prepared = await _in_thread(pool, _prepare, state, questions)
+    except UnicodeEncodeError:
+        return intake.request_refusal(422, "json")
+    if prepared is None:
+        return intake.request_refusal(422, "personal_path")
+    try:
+        code, stdout = await _run(scanner, prepared[0])
+    except Exception:
+        return intake.request_refusal(503, "scan")
+    return await _in_thread(pool, _finish, node, code, stdout, *prepared)
