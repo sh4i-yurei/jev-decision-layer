@@ -70,7 +70,7 @@ def test_case_22_lone_surrogate_never_enters_refusal_text():
 
 
 def test_case_1_accepted():
-    from jev_decision_layer import intake, wire
+    from jev_decision_layer import intake
 
     raw = request()
     expected_set = QuestionSet.from_wire(ROUTER)
@@ -78,8 +78,9 @@ def test_case_1_accepted():
     result = intake.check_body(raw, None)
 
     assert isinstance(result, intake.Accepted)
-    assert result.body == wire.body_for({"diff": "x"}, expected_set)
-    assert result.body != raw.decode("utf-8")
+    assert result.state == {"diff": "x"}
+    assert result.questions == expected_set
+    assert not hasattr(result, "body")
     assert result.questions.version == expected_set.version
     assert result.cutoffs_named is False
 
@@ -177,14 +178,14 @@ def test_case_6_the_texts():
     from jev_decision_layer import intake
 
     model = intake.check_body(request(model="jev-latest"), None)
-    assert model.record_text() == '[{"question":null,"reason":"model"}]'
+    assert model.record_text() == '[{"reason":"model"}]'
     assert model.response_body() == (
         '{"error":"refused","refusals":[{"question":null,"reason":"model",'
         '"message":"The model must be jev-1.14.0, the one model this server sends."}]}'
     )
 
     choice = intake.check_body(request(questions=REFUSED_CHOICE), None)
-    assert choice.record_text() == '[{"question":"q","reason":"malformed"}]'
+    assert choice.record_text() == '[{"reason":"malformed"}]'
 
     header = intake.check_headers([(b"x-jev-cutoffs", b"[1]")])
     assert header.refusals[0].message == RULES["bad_cutoffs"]
@@ -230,8 +231,7 @@ def test_texts_keep_every_refusal_in_order_and_non_ascii_literal():
     refused = intake.check_body(request(questions=questions), None)
 
     assert refused.record_text() == (
-        '[{"question":"café","reason":"type_not_allowed"},'
-        '{"question":"zeta","reason":"type_not_allowed"}]'
+        '[{"reason":"type_not_allowed"},{"reason":"type_not_allowed"}]'
     )
     message = json.dumps(RULES["type_not_allowed"])
     assert refused.response_body() == (
@@ -254,6 +254,6 @@ def test_results_are_frozen():
     accepted = intake.check_body(request(), None)
     refused = intake.check_body(b"{", None)
     with pytest.raises(FrozenInstanceError):
-        accepted.body = "{}"
+        accepted.state = {}
     with pytest.raises(FrozenInstanceError):
         refused.status = 200

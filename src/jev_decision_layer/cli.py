@@ -8,13 +8,14 @@ import sys
 import psycopg
 import uvicorn
 
-from . import callers, decisions, schema, server, upstream
+from . import callers, decisions, scan, schema, server, upstream
 
 
 async def _run(args):
     command = args.command
     if command == "serve":
         settings = server.Settings.from_env()
+        scan.check_scanner(settings.scanner)
     options = {"autocommit": True} if command == "migrate" else {}
     if "PGCONNECT_TIMEOUT" not in os.environ:
         options["connect_timeout"] = 10
@@ -73,6 +74,9 @@ def main(argv=None):
     except server.SettingsError as exc:
         print(f"jev: setting {exc} is missing or invalid", file=sys.stderr)
         return 2
+    except scan.ScannerError as exc:
+        print(f"jev: scanner {exc} is missing or not the pinned build", file=sys.stderr)
+        return 5
     except callers.CallerError as exc:
         print(f"jev: {exc}", file=sys.stderr)
         return 2

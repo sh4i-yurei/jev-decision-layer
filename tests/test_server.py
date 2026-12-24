@@ -1,9 +1,13 @@
 """Live ASGI request and durable-record contract for slice 03b3."""
 
 import asyncio
+import base64
 import json
 import os
+import random
+import sys
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
@@ -13,9 +17,22 @@ import httpx
 import pytest
 import uvicorn
 
+import scanner_archive
 from conftest import role_conn
-from jev_decision_layer import callers, intake, pin, schema, upstream
-from test_intake import request
+from jev_decision_layer import (
+    callers,
+    decisions,
+    intake,
+    pin,
+    scan,
+    schema,
+    upstream,
+    wire,
+)
+from jev_decision_layer.questions import QuestionSet
+from test_intake import ROUTER, request
+from test_scan import running as process_running
+from test_scan import token as secret_token
 from test_upstream import GOOD, REQUEST_ID, UNKNOWN, response
 
 
@@ -24,7 +41,7 @@ KEY = "sk-marker-03b3-example"
 
 @asynccontextmanager
 async def prepared(
-    pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test"
+    pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test", scanner=None
 ):
     """The app on a migrated database with one caller, before any server runs it."""
     from jev_decision_layer import server
@@ -42,7 +59,14 @@ async def prepared(
     async with upstream.make_client(httpx.MockTransport(handler)) as upstream_client:
         yield (
             server.make_app(
-                server.Settings(host, KEY, 8470, "127.0.0.1"), upstream_client
+                server.Settings(
+                    host,
+                    KEY,
+                    8470,
+                    "127.0.0.1",
+                    scanner=scanner or scanner_archive.binary(),
+                ),
+                upstream_client,
             ),
             token,
         )
@@ -265,14 +289,15 @@ async def test_cases_13_14_answered_and_exact_upstream(pg_db, monkeypatch):
     assert answer.headers["x-typesafe-request-id"] == REQUEST_ID
     assert len(seen) == 1
     accepted = intake.check_body(request(), None)
-    assert seen[0].content == accepted.body.encode()
+    sent = wire.body_for(accepted.state, accepted.questions)
+    assert seen[0].content == sent.encode()
     assert str(seen[0].url) == pin.ENDPOINT
     assert seen[0].headers["authorization"] == "Bearer " + KEY
     assert token not in seen[0].headers["authorization"]
     stored = await rows(pg_db)
     assert len(stored) == 1
     assert stored[0][0] == int(answer.headers["x-jev-record-id"])
-    assert stored[0][1:6] == ("tool-one", "answered", accepted.body, False, 0)
+    assert stored[0][1:6] == ("tool-one", "answered", sent, False, 0)
     assert stored[0][8] == GOOD.decode()
     assert KEY not in repr(stored) and token not in repr(stored)
     async with await role_conn(pg_db, "jev_migrate") as conn:
@@ -877,7 +902,8 @@ def accepted_request():
     """Case 13's request and the body and question-set version it is accepted as."""
     body = request()
     accepted = intake.check_body(body, None)
-    return body, accepted.body, accepted.questions.version
+    sent = wire.body_for(accepted.state, accepted.questions)
+    return body, sent, accepted.questions.version
 
 
 @contextmanager
@@ -1117,8 +1143,8 @@ async def test_case_24b_finished_answer_survives_a_stop(pg_db, monkeypatch):
             await hang_up(writer)
             stored = await stored_rows(pg_db, 1)
     assert [row[2] for row in stored] == ["answered"]
-    # Requirement 4: built exactly as the normal path builds it, which stores
-    # no replacements.
+    # Requirement 4: built exactly as the normal path builds it. A clean state
+    # has no replacements to store.
     assert stored[0][5] == 0
     assert (status, answer) == (200, GOOD)
     assert headers["x-jev-record-id"] == str(stored[0][0])
@@ -1259,15 +1285,19 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     began, release = held_writes(monkeypatch)
     body, _, _ = accepted_request()
     incoming = iter(hang_up_messages(where, body))
+    hang = Hanging()
     sent = []
 
     async def receive():
-        return next(incoming)
+        message = next(incoming)
+        if where == "mid-forward" and message["type"] == "http.disconnect":
+            await settled(hang.started)
+        return message
 
     async def send(message):
         sent.append(message)
 
-    async with prepared(pg_db, monkeypatch, Hanging()) as (app, token):
+    async with prepared(pg_db, monkeypatch, hang) as (app, token):
         scope = {
             "type": "http",
             "method": "POST",
@@ -1386,3 +1416,516 @@ async def test_case_24_refusal_survives_a_stop(pg_db, monkeypatch):
         json.loads(refused.response_body()) | {"record_id": record_id},
     )
     assert headers["x-jev-record-id"] == str(record_id)
+
+
+# Slice 03c2: the secret scan in the request path.
+
+TOKEN = secret_token()
+DIRTY = {"cmd": "git push https://x:" + TOKEN + "@example.com/r"}
+HOLDING = """import json, os, sys, time
+from pathlib import Path
+payload = sys.stdin.buffer.read()
+here = Path({here!r})
+(here / ("pid-%d" % os.getpid())).write_text("x")
+end = time.monotonic() + 60
+while not (here / "release").exists() and time.monotonic() < end:
+    time.sleep(0.02)
+scan = {{"state": "complete", "num_findings": 0, "bytes_scanned": len(payload)}}
+print(json.dumps({{"schema_version": "1", "findings": [], "scan": scan}}))
+sys.exit({code})
+"""
+
+
+def holding(tmp_path, code=0):
+    """A fake scanner that notes its pid and reports clean once `release` exists."""
+    path = tmp_path / "holding"
+    source = HOLDING.format(here=str(tmp_path), code=code)
+    path.write_text(f"#!{sys.executable}\n{source}")
+    path.chmod(0o755)
+    return path
+
+
+def scanner_pids(tmp_path):
+    return [int(path.name.removeprefix("pid-")) for path in tmp_path.glob("pid-*")]
+
+
+async def scanners_started(tmp_path, count):
+    """Wait at most 10 s for `count` fake scanners to have started."""
+    async with asyncio.timeout(10):
+        while len(found := scanner_pids(tmp_path)) < count:
+            await asyncio.sleep(0.02)
+    return found
+
+
+class Seen(list):
+    """A mock upstream that keeps each body it is sent and answers it."""
+
+    def __call__(self, req):
+        self.append(req.content.decode())
+        return response()
+
+
+def sent_body(state):
+    return wire.body_for(state, QuestionSet.from_wire(ROUTER))
+
+
+CLEAN_DIRTY = sent_body(DIRTY).replace(TOKEN, "[REDACTED]")
+
+
+@asynccontextmanager
+async def scanning(pg_db, monkeypatch, handler, scanner=None):
+    """A served app with a 1 s grace; yields the server, a caller token and the app."""
+    async with (
+        prepared(pg_db, monkeypatch, handler, scanner=scanner) as (app, token),
+        served(app, grace=1) as server,
+    ):
+        yield server, token, app
+
+
+async def open_request(server, token, body):
+    return await open_raw(server.port, token, len(body), body)
+
+
+async def ask(server, token, body):
+    reader, writer = await open_request(server, token, body)
+    status, _, answer = await read_answer(reader)
+    await hang_up(writer)
+    return status, json.loads(answer)
+
+
+async def assert_no_questions(pg_db, record_id):
+    fields, attempts = await record_detail(pg_db, record_id)
+    assert (fields[:2], attempts) == ((None, None), [])
+
+
+@pytest.mark.anyio
+async def test_scan_cases_1_and_4_the_scrubbed_state_is_sent_and_recorded(
+    pg_db, monkeypatch
+):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        status, _ = await ask(server, token, request(state=DIRTY))
+    assert status == 200
+    assert seen == [CLEAN_DIRTY]
+    assert "[REDACTED]" in seen[0] and TOKEN not in seen[0]
+    (row,) = await rows(pg_db)
+    assert (row[2], row[3], row[5]) == ("answered", CLEAN_DIRTY, 1)
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        key, version = await (
+            await conn.execute("select reuse_key,set_version from records")
+        ).fetchone()
+    assert key == decisions.reuse_key(CLEAN_DIRTY, pin.MODEL, version)
+    assert key != decisions.reuse_key(sent_body(DIRTY), pin.MODEL, version)
+
+
+@pytest.mark.anyio
+async def test_scan_case_2_a_clean_state_is_sent_as_accepted(pg_db, monkeypatch):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        status, _ = await ask(server, token, request())
+    assert status == 200
+    assert seen == [sent_body({"diff": "x"})]
+    (row,) = await rows(pg_db)
+    assert (row[3], row[5]) == (seen[0], 0)
+
+
+def split_key():
+    """A private key whose two halves sit in two strings of the state."""
+    text = base64.b64encode(random.Random(99).randbytes(1200)).decode()
+    lines = [text[i : i + 64] for i in range(0, len(text), 64)]
+    return [
+        "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines[:12]),
+        "\n".join(lines[12:]) + "\n-----END PRIVATE KEY-----",
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reason", ["personal_path", "secret_span", "secret_question", "scan"]
+)
+async def test_scan_case_3_refusals(pg_db, monkeypatch, tmp_path, reason):
+    scanner, status = None, 422
+    body = request(state="notes/50_Personal/x.md")
+    if reason == "secret_span":
+        body = request(state=split_key())
+    elif reason == "secret_question":
+        questions = json.loads(json.dumps(ROUTER))
+        questions["sec"]["instructions"] = "Does it hold " + TOKEN + " ?"
+        body = request(questions=questions)
+    elif reason == "scan":
+        (tmp_path / "release").touch()
+        scanner, status, body = holding(tmp_path, 1), 503, request()
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen, scanner) as (server, token, _):
+        got, answer = await ask(server, token, body)
+    (row,) = await rows(pg_db)
+    assert (got, seen) == (status, [])
+    assert answer["refusals"][0]["reason"] == reason
+    assert answer["record_id"] == row[0]
+    assert (row[2], row[3]) == ("refused", None)
+    assert json.loads(row[6]) == [{"reason": reason}]
+    await assert_no_questions(pg_db, row[0])
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        stored = await (await conn.execute("select * from question_sets")).fetchall()
+    assert TOKEN not in repr(stored) + repr(row)
+
+
+@pytest.mark.anyio
+async def test_scan_case_5_a_caller_who_leaves_stops_the_scan(
+    pg_db, monkeypatch, tmp_path
+):
+    seen = Seen()
+    scanner = holding(tmp_path)
+    async with scanning(pg_db, monkeypatch, seen, scanner) as (server, token, _):
+        _, writer = await open_request(server, token, request())
+        try:
+            (pid,) = await scanners_started(tmp_path, 1)
+            await hang_up(writer)
+            async with asyncio.timeout(3):
+                (row,) = await stored_rows(pg_db, 1)
+            assert not process_running(pid)
+            assert await health(server.port) == (200, {"status": "ok", "abandoned": 1})
+        finally:
+            (tmp_path / "release").touch()
+    assert (row[2], row[3], row[7]) == ("abandoned", None, "caller disconnected")
+    await assert_no_questions(pg_db, row[0])
+    assert seen == []
+
+
+def post_scope(token):
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+            (b"host", b"jev.test"),
+            (b"authorization", f"Bearer {token}".encode()),
+        ],
+    }
+
+
+@pytest.mark.anyio
+async def test_scan_case_5_a_caller_already_gone_when_the_scan_ends_is_not_sent_on(
+    pg_db, monkeypatch
+):
+    # The scan and the disconnect are both ready at the same step of the loop.
+    async def at_once(state, questions, scanner, pool=None):
+        return scan.Scrubbed(state, 0)
+
+    monkeypatch.setattr(scan, "scrub", at_once)
+    incoming = iter(hang_up_messages("mid-forward", request()))
+    hang = Hanging()
+    sent = []
+
+    async def receive():
+        return next(incoming)
+
+    async def send(message):
+        sent.append(message)
+
+    async with prepared(pg_db, monkeypatch, hang) as (app, token):
+        await asyncio.wait_for(app(post_scope(token), receive, send), 10)
+    (row,) = await rows(pg_db)
+    assert (row[2], row[3], row[7]) == ("abandoned", None, "caller disconnected")
+    await assert_no_questions(pg_db, row[0])
+    assert (sent, hang.calls) == ([], 0)
+
+
+@pytest.mark.anyio
+async def test_scan_case_6_a_stop_during_the_scan_answers_503(
+    pg_db, monkeypatch, tmp_path
+):
+    hang = Hanging()
+    scanner = holding(tmp_path)
+    async with scanning(pg_db, monkeypatch, hang, scanner) as (server, token, _):
+        reader, writer = await open_request(server, token, request())
+        try:
+            (pid,) = await scanners_started(tmp_path, 1)
+            assert await stop(server) < 4
+            assert not process_running(pid)
+            status, _, answer = await read_answer(reader)
+        finally:
+            (tmp_path / "release").touch()
+            await hang_up(writer)
+    (row,) = await rows(pg_db)
+    assert (status, json.loads(answer)) == (
+        503,
+        {"error": "server stopping", "record_id": row[0]},
+    )
+    assert (row[2], row[3], row[7]) == ("error", None, "server stopping")
+    await assert_no_questions(pg_db, row[0])
+    assert hang.calls == 0
+
+
+@pytest.mark.anyio
+async def test_scan_case_6_a_stop_does_not_wait_for_a_busy_scan_thread(
+    pg_db, monkeypatch
+):
+    release, begun = threading.Event(), asyncio.Event()
+
+    async def busy(state, questions, scanner, pool=None):
+        begun.set()
+        await asyncio.get_running_loop().run_in_executor(pool, release.wait, 10)
+
+    monkeypatch.setattr(scan, "scrub", busy)
+    try:
+        async with scanning(pg_db, monkeypatch, Hanging()) as (server, token, _):
+            _, writer = await open_request(server, token, request())
+            await settled(begun)
+            assert await stop(server) < 4
+            await hang_up(writer)
+    finally:
+        release.set()
+    (row,) = await rows(pg_db)
+    assert (row[2], row[3], row[7]) == ("error", None, "server stopping")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["stop", "leave"])
+async def test_scan_case_7_a_cut_off_forward_records_the_scrubbed_state(
+    pg_db, monkeypatch, how
+):
+    hang = Hanging()
+    async with scanning(pg_db, monkeypatch, hang) as (server, token, _):
+        _, writer = await open_request(server, token, request(state=DIRTY))
+        await settled(hang.started)
+        if how == "stop":
+            await stop(server)
+        await hang_up(writer)
+        (row,) = await stored_rows(pg_db, 1)
+    assert row[2] == ("error" if how == "stop" else "abandoned")
+    assert (row[3], row[5]) == (CLEAN_DIRTY, 1)
+
+
+@pytest.mark.anyio
+async def test_scan_case_7_a_finished_answer_keeps_the_count_through_a_stop(
+    pg_db, monkeypatch
+):
+    from jev_decision_layer import server as app_module
+
+    original = app_module.upstream.forward
+    state = {}
+
+    async def forward(*args):
+        (request_task,) = state["server"].instance.server_state.tasks
+        asyncio.current_task().add_done_callback(lambda _: request_task.cancel())
+        return await original(*args)
+
+    monkeypatch.setattr(app_module.upstream, "forward", forward)
+    async with scanning(pg_db, monkeypatch, Seen()) as (server, token, _):
+        state["server"] = server
+        status, _ = await ask(server, token, request(state=DIRTY))
+        (row,) = await stored_rows(pg_db, 1)
+    assert (status, row[2], row[3], row[5]) == (200, "answered", CLEAN_DIRTY, 1)
+
+
+@pytest.mark.parametrize(
+    "value,scanner",
+    [(None, "/usr/local/bin/betterleaks"), ("/x/bl", "/x/bl")],
+)
+def test_scan_case_9_the_scanner_setting(monkeypatch, value, scanner):
+    from jev_decision_layer.server import Settings
+
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    monkeypatch.delenv("JEV_BETTERLEAKS", raising=False)
+    if value is not None:
+        monkeypatch.setenv("JEV_BETTERLEAKS", value)
+    assert str(Settings.from_env().scanner) == scanner
+
+
+@pytest.mark.parametrize("value", ["", "bin/bl"])
+def test_scan_case_9_a_relative_scanner_is_refused(monkeypatch, value):
+    from jev_decision_layer.server import Settings, SettingsError
+
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    monkeypatch.setenv("JEV_BETTERLEAKS", value)
+    with pytest.raises(SettingsError, match=r"^JEV_BETTERLEAKS$"):
+        Settings.from_env()
+
+
+@pytest.mark.anyio
+async def test_scan_case_13_two_scans_run_at_once(pg_db, monkeypatch, tmp_path):
+    body = request()
+    scanner = holding(tmp_path)
+    async with scanning(pg_db, monkeypatch, Seen(), scanner) as (server, token, _):
+        first = await open_request(server, token, body)
+        second = await open_request(server, token, body)
+        try:
+            await scanners_started(tmp_path, 2)
+            third = await open_request(server, token, body)
+            await asyncio.sleep(1)
+            assert len(scanner_pids(tmp_path)) == 2
+            await hang_up(first[1])
+            await scanners_started(tmp_path, 3)
+        finally:
+            (tmp_path / "release").touch()
+        for reader, writer in (second, third):
+            assert (await read_answer(reader))[0] == 200
+            await hang_up(writer)
+
+
+@pytest.mark.anyio
+async def test_scan_case_13_a_refused_scan_gives_its_slot_back(
+    pg_db, monkeypatch, tmp_path
+):
+    (tmp_path / "release").touch()
+    scanner = holding(tmp_path, 1)
+    async with scanning(pg_db, monkeypatch, Seen(), scanner) as (server, token, _):
+        for _ in range(3):
+            assert (await ask(server, token, request()))[0] == 503
+    assert len(scanner_pids(tmp_path)) == 3
+
+
+@pytest.mark.anyio
+async def test_scan_case_14_the_scan_leaves_the_default_pool_alone(pg_db, monkeypatch):
+    async with scanning(pg_db, monkeypatch, Seen()) as (server, token, _):
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, int)
+        loop._default_executor.shutdown(wait=False)
+        status, _ = await ask(server, token, request())
+    assert status == 200
+
+
+@pytest.mark.anyio
+async def test_scan_case_15_a_caller_who_leaves_while_waiting_for_a_slot(
+    pg_db, monkeypatch, tmp_path
+):
+    body = request()
+    scanner = holding(tmp_path)
+    async with scanning(pg_db, monkeypatch, Seen(), scanner) as (server, token, _):
+        held = [await open_request(server, token, body) for _ in range(2)]
+        try:
+            await scanners_started(tmp_path, 2)
+            _, third = await open_request(server, token, body)
+            await asyncio.sleep(1)
+            await hang_up(third)
+            async with asyncio.timeout(3):
+                (row,) = await stored_rows(pg_db, 1)
+        finally:
+            (tmp_path / "release").touch()
+        for reader, writer in held:
+            assert (await read_answer(reader))[0] == 200
+            await hang_up(writer)
+    assert (row[2], row[3], row[7]) == ("abandoned", None, "caller disconnected")
+    await assert_no_questions(pg_db, row[0])
+    assert len(scanner_pids(tmp_path)) == 2
+
+
+@pytest.mark.anyio
+async def test_scan_case_15_a_stop_ends_a_request_waiting_for_a_slot(
+    pg_db, monkeypatch, tmp_path
+):
+    body = request()
+    scanner = holding(tmp_path)
+    async with scanning(pg_db, monkeypatch, Seen(), scanner) as (server, token, _):
+        held = [await open_request(server, token, body) for _ in range(2)]
+        try:
+            await scanners_started(tmp_path, 2)
+            waiting = await open_request(server, token, body)
+            await asyncio.sleep(1)
+            assert await stop(server) < 4
+        finally:
+            (tmp_path / "release").touch()
+        for _, writer in [*held, waiting]:
+            await hang_up(writer)
+    stored = await rows(pg_db)
+    assert [(row[2], row[3], row[7]) for row in stored] == [
+        ("error", None, "server stopping")
+    ] * 3
+    assert len(scanner_pids(tmp_path)) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["pool-shut", "raises"])
+async def test_scan_case_16_a_scan_that_raises_refuses_the_request(
+    pg_db, monkeypatch, capsys, caplog, how
+):
+    raised = "RuntimeError"
+    if how == "raises":
+        raised = "ValueError"
+
+        async def boom(state, questions, scanner, pool=None):
+            raise ValueError(TOKEN)
+
+        monkeypatch.setattr(scan, "scrub", boom)
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, app):
+        # Stopping the first server shuts the app's scan pool down.
+        await stop(server)
+        async with served(app, grace=1) as again:
+            capsys.readouterr()
+            status, answer = await ask(again, token, request())
+            printed = capsys.readouterr().err
+    (row,) = await rows(pg_db)
+    assert (status, answer["refusals"][0]["reason"]) == (503, "scan")
+    assert answer["record_id"] == row[0]
+    assert (row[2], row[3], seen) == ("refused", None, [])
+    assert printed == f"jev: secret scan failed: {raised}\n"
+    assert "Exception in ASGI application" not in caplog.text
+    assert TOKEN not in printed + caplog.text + repr(row)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "where,reason", [("question", "type_not_allowed"), ("cutoffs", "bad_cutoffs")]
+)
+async def test_scan_case_17_a_recorded_refusal_keeps_no_caller_names(
+    pg_db, monkeypatch, where, reason
+):
+    questions, headers = json.loads(json.dumps(ROUTER)), {}
+    if where == "question":
+        questions[TOKEN] = {"type": "essay"}
+    else:
+        headers["x-jev-cutoffs"] = json.dumps({TOKEN: [0.8, 0.2]})
+    async with (
+        scanning(pg_db, monkeypatch, Seen()) as (server, token, _),
+        httpx.AsyncClient(trust_env=False, timeout=10) as client,
+    ):
+        got = await client.post(
+            f"http://127.0.0.1:{server.port}/v1/systemone",
+            content=request(questions=questions),
+            headers={
+                "host": "jev.test",
+                "authorization": "Bearer " + token,
+                **headers,
+            },
+        )
+    (row,) = await rows(pg_db)
+    assert got.status_code == 422
+    assert row[6] == json.dumps([{"reason": reason}], separators=(",", ":"))
+    assert TOKEN not in repr(row)
+    if where == "question":
+        assert got.json()["refusals"][0]["question"] == TOKEN
+
+
+@pytest.mark.anyio
+async def test_scan_case_13_cancelled_scans_do_not_stack_up_threads(pg_db, monkeypatch):
+    release, running = threading.Event(), []
+
+    def work():
+        running.append(None)
+        release.wait(10)
+
+    async def busy(state, questions, scanner, pool=None):
+        await asyncio.get_running_loop().run_in_executor(pool, work)
+        return scan.Scrubbed(state, 0)
+
+    monkeypatch.setattr(scan, "scrub", busy)
+    async with scanning(pg_db, monkeypatch, Seen()) as (server, token, _):
+        try:
+            left = [await open_request(server, token, request()) for _ in range(2)]
+            async with asyncio.timeout(3):
+                while len(running) < 2:
+                    await asyncio.sleep(0.02)
+            for _, writer in left:
+                await hang_up(writer)
+            await stored_rows(pg_db, 2)
+            reader, writer = await open_request(server, token, request())
+            await asyncio.sleep(1)
+            assert len(running) == 2
+        finally:
+            release.set()
+        assert (await read_answer(reader))[0] == 200
+        await hang_up(writer)

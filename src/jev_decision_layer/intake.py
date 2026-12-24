@@ -1,7 +1,8 @@
-"""Turn a caller's headers and body into the exact body to send or the refusals to return.
+"""Turn a caller's headers and body into an accepted state and question set or the refusals to return.
 
 Nothing here touches the network or the database, so every refusal rule can be tested on its own.
 The body sent upstream is always the one `wire.body_for` builds, never the bytes the caller sent.
+It is built after the secret scan, so no unscanned text is ready to send.
 """
 
 import json
@@ -35,7 +36,7 @@ def _dump(value: object) -> str:
 
 @dataclass(frozen=True)
 class Accepted:
-    body: str
+    state: object
     questions: QuestionSet
     cutoffs_named: bool
 
@@ -46,9 +47,7 @@ class Refused:
     refusals: tuple[Refusal, ...]
 
     def record_text(self) -> str:
-        return _dump(
-            [{"question": r.question, "reason": r.reason} for r in self.refusals]
-        )
+        return _dump([{"reason": r.reason} for r in self.refusals])
 
     def response_body(self) -> str:
         return _dump(
@@ -112,7 +111,7 @@ def check_headers(headers: Iterable[tuple[bytes, bytes]]) -> dict | None | Refus
 
 
 def check_body(body: bytes, cutoffs: dict | None) -> Accepted | Refused:
-    """Return the body to send with its question set, or the refusals for this request."""
+    """Return the state with its question set, or the refusals for this request."""
     try:
         request = wire.parse_json(body)
     except wire.ReplyError as exc:
@@ -133,7 +132,7 @@ def check_body(body: bytes, cutoffs: dict | None) -> Accepted | Refused:
         return Refused(422, (Refusal(exc.question, exc.reason, exc.message),))
 
     try:
-        sent = wire.body_for(request["state"], questions)
+        wire.body_for(request["state"], questions)
     except ValueError:
         return request_refusal(422, "json")
-    return Accepted(sent, questions, cutoffs is not None)
+    return Accepted(request["state"], questions, cutoffs is not None)

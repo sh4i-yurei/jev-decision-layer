@@ -6,13 +6,15 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
 
-from . import callers, decisions, intake, pin, upstream
+from . import callers, decisions, intake, pin, scan, upstream, wire
 
 
 BODY_LIMIT = 1048576
@@ -44,6 +46,7 @@ class Settings:
     port: int = 8470
     bind: str = "127.0.0.1"
     grace: int = 5
+    scanner: Path = Path("/usr/local/bin/betterleaks")
 
     @classmethod
     def from_env(cls):
@@ -56,7 +59,11 @@ class Settings:
         port = _number("JEV_PORT", "8470", 1, 65535)
         bind = os.environ.get("JEV_BIND", "127.0.0.1")
         grace = _number("JEV_GRACE_SECONDS", "5", 1, 15)
-        return cls(host, key, port, bind, grace)
+        scanner = Path(os.environ.get("JEV_BETTERLEAKS", str(cls.scanner)))
+        # The scan runs in an empty temporary folder, so a relative path can't work.
+        if not scanner.is_absolute():
+            raise SettingsError("JEV_BETTERLEAKS")
+        return cls(host, key, port, bind, grace, scanner)
 
 
 async def _connect():
@@ -106,7 +113,9 @@ async def _respond(send, record, record_id, result):
         return await _answer(
             send,
             410,
-            _json({"error": "model_retired", "model": pin.MODEL, "record_id": record_id}),
+            _json(
+                {"error": "model_retired", "model": pin.MODEL, "record_id": record_id}
+            ),
             extra,
         )
     if record.outcome == "error" and record.error == "server stopping":
@@ -125,6 +134,21 @@ def make_app(settings, client):
     abandoned = 0
     requests = set()
     writes = set()
+    # More scans at once finish no sooner and can push large ones past their limit.
+    slots = asyncio.Semaphore(2)
+    # The scan's own threads, so it never fills the pool that does name lookups.
+    pool = ThreadPoolExecutor(2)
+
+    async def scan_state(accepted):
+        async with slots:
+            try:
+                return await scan.scrub(
+                    accepted.state, accepted.questions, settings.scanner, pool
+                )
+            except Exception as exc:
+                # The type alone: a message can hold the caller's text.
+                print(f"jev: secret scan failed: {type(exc).__name__}", file=sys.stderr)
+                return intake.request_refusal(503, "scan")
 
     def spawn(record):
         task = asyncio.create_task(_write(record))
@@ -139,6 +163,8 @@ def make_app(settings, client):
                 await send({"type": "lifespan.startup.complete"})
             else:
                 await drain()
+                # Waiting would block the event loop on a cancelled scan's thread.
+                pool.shutdown(wait=False)
                 await send({"type": "lifespan.shutdown.complete"})
                 return
 
@@ -225,8 +251,9 @@ def make_app(settings, client):
                 ((b"www-authenticate", b"Bearer"),),
             )
 
-        result = forward = watch = write = None
+        result = scanning = forward = watch = write = None
         left = False
+        replacements = 0
         try:
             checked = intake.check_headers(headers)
             if isinstance(checked, intake.Refused):
@@ -236,8 +263,7 @@ def make_app(settings, client):
                 and (
                     len(value.lstrip(b"0")) > 7
                     or (
-                        len(value.lstrip(b"0")) == 7
-                        and value.lstrip(b"0") > b"1048576"
+                        len(value.lstrip(b"0")) == 7 and value.lstrip(b"0") > b"1048576"
                     )
                 )
                 for name, value in headers
@@ -267,6 +293,34 @@ def make_app(settings, client):
                         result = intake.check_body(bytes(body), checked)
                         break
 
+            if isinstance(result, intake.Accepted):
+                scanning = asyncio.create_task(scan_state(result))
+                watch = asyncio.create_task(receive())
+                await asyncio.wait(
+                    {scanning, watch}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if watch.done():
+                    left = True
+                    scanning.cancel()
+                    await asyncio.wait([scanning])
+                    abandoned += 1
+                    record = decisions.Record(
+                        caller,
+                        "abandoned",
+                        received_at,
+                        error="caller disconnected",
+                    )
+                    write = spawn(record)
+                    await asyncio.shield(write)
+                    return
+                scanned = scanning.result()
+                if isinstance(scanned, intake.Refused):
+                    watch.cancel()
+                    result = scanned
+                else:
+                    sent = wire.body_for(scanned.state, result.questions)
+                    replacements = scanned.replacements
+
             if isinstance(result, intake.Refused):
                 record = decisions.Record(
                     caller, "refused", received_at, refusal=result.record_text()
@@ -275,11 +329,8 @@ def make_app(settings, client):
                 started_at = datetime.now(timezone.utc)
                 start = time.monotonic()
                 forward = asyncio.create_task(
-                    upstream.forward(
-                        client, settings.key, result.body, result.questions
-                    )
+                    upstream.forward(client, settings.key, sent, result.questions)
                 )
-                watch = asyncio.create_task(receive())
                 await asyncio.wait(
                     {forward, watch}, return_when=asyncio.FIRST_COMPLETED
                 )
@@ -294,8 +345,9 @@ def make_app(settings, client):
                         received_at,
                         result.questions,
                         result.cutoffs_named,
-                        result.body,
+                        sent,
                         model_sent=pin.MODEL,
+                        replacements=replacements,
                         error="caller disconnected",
                         attempts=(
                             decisions.Attempt(
@@ -315,14 +367,18 @@ def make_app(settings, client):
                     received_at,
                     result.questions,
                     result.cutoffs_named,
-                    result.body,
-                    0,
+                    sent,
+                    replacements,
                 )
             write = spawn(record)
             record_id = await asyncio.shield(write)
         except asyncio.CancelledError:
             if write is None:
                 if forward is None:
+                    if scanning is not None:
+                        watch.cancel()
+                        scanning.cancel()
+                        await asyncio.wait([scanning])
                     record = decisions.Record(
                         caller, "error", received_at, error="server stopping"
                     )
@@ -333,8 +389,8 @@ def make_app(settings, client):
                         received_at,
                         result.questions,
                         result.cutoffs_named,
-                        result.body,
-                        0,
+                        sent,
+                        replacements,
                     )
                 else:
                     watch.cancel()
@@ -346,8 +402,9 @@ def make_app(settings, client):
                         received_at,
                         result.questions,
                         result.cutoffs_named,
-                        result.body,
+                        sent,
                         model_sent=pin.MODEL,
+                        replacements=replacements,
                         error="server stopping",
                         attempts=(
                             decisions.Attempt(

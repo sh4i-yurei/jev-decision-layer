@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -413,11 +414,12 @@ async def run_status(argv):
 
 
 @pytest.fixture
-def serve_env(cli_env, monkeypatch):
+def serve_env(cli_env, monkeypatch, betterleaks):
     monkeypatch.setenv("JEV_HOST", "jev.test")
     monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4-example")
     for name in ("JEV_PORT", "JEV_BIND", "JEV_GRACE_SECONDS"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JEV_BETTERLEAKS", str(betterleaks))
     return cli_env
 
 
@@ -474,6 +476,11 @@ async def test_case_25_serve_refuses_before_it_binds(
         assert await refused_serve(constructed) == 2
         output(capsys, "", "jev: setting JEV_GRACE_SECONDS is missing or invalid\n")
     monkeypatch.delenv("JEV_GRACE_SECONDS")
+    with monkeypatch.context() as scanner:
+        for path in ("", "bin/bl"):
+            scanner.setenv("JEV_BETTERLEAKS", path)
+            assert await refused_serve(constructed) == 2
+            output(capsys, "", "jev: setting JEV_BETTERLEAKS is missing or invalid\n")
     async with await role_conn(serve_env, "jev_migrate") as conn:
         assert await schema.migrate(conn, schema.load_migrations()[:2]) == 2
     assert await refused_serve(constructed) == 4
@@ -481,6 +488,48 @@ async def test_case_25_serve_refuses_before_it_binds(
     assert constructed == []
 
 
+def scanner_refusal(path):
+    return f"jev: scanner {path} is missing or not the pinned build\n"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "kind", ["missing", "directory", "not-executable", "not-readable", "wrong-hash"]
+)
+async def test_scan_case_10_serve_refuses_an_unpinned_scanner(
+    serve_env, monkeypatch, capsys, constructed, betterleaks, tmp_path, kind
+):
+    path = tmp_path / "bl"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "wrong-hash":
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    elif kind != "missing":
+        shutil.copy(betterleaks, path)
+        path.chmod(0o644 if kind == "not-executable" else 0o111)
+    async with await role_conn(serve_env, "jev_migrate") as conn:
+        await schema.migrate(conn)
+    monkeypatch.setenv("PGUSER", "jev_runtime")
+    monkeypatch.setenv("JEV_PORT", str(free_port()))
+    monkeypatch.setenv("JEV_BETTERLEAKS", str(path))
+    assert await refused_serve(constructed) == 5
+    output(capsys, "", scanner_refusal(path))
+    assert constructed == []
+
+
+@pytest.mark.anyio
+async def test_scan_case_11_the_scanner_is_checked_before_the_database(
+    serve_env, monkeypatch, capsys, constructed, tmp_path
+):
+    path = tmp_path / "none"
+    with monkeypatch.context() as unreachable:
+        unreachable.setenv("PGHOST", "127.0.0.1")
+        unreachable.setenv("PGPORT", "1")
+        unreachable.setenv("JEV_BETTERLEAKS", str(path))
+        assert await refused_serve(constructed) == 5
+    output(capsys, "", scanner_refusal(path))
+    assert constructed == []
 
 
 def free_port():

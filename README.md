@@ -64,7 +64,8 @@ that the hook actually runs.
 first, so a missing or invalid setting stops it with exit 2 before anything else happens. It then
 checks that the decisions log's schema is current, closes that connection, and serves
 `POST /v1/systemone` and `GET /healthz` under uvicorn until it is stopped. A schema that is behind
-exits 4, and a database it can't reach exits 3.
+exits 4, a database it can't reach exits 3, and a Betterleaks binary that is missing or isn't the
+pinned build exits 5 before the database is contacted.
 
 Its environment:
 
@@ -75,6 +76,7 @@ Its environment:
 | `JEV_PORT` | The port to listen on, 1 to 65535. Default 8470. |
 | `JEV_BIND` | The address to listen on. Default `127.0.0.1`. |
 | `JEV_GRACE_SECONDS` | How long a stop waits for requests in flight before cutting them off, 1 to 15. Default 5. |
+| `JEV_BETTERLEAKS` | The Betterleaks binary the server runs on every request's state. Default `/usr/local/bin/betterleaks`. `jev serve` refuses to start, with exit 5, when it is missing or isn't the pinned build. |
 | `PGHOST`, `PGDATABASE`, `PGUSER` and libpq's other `PG*` variables | The decisions log's database, read by libpq. |
 
 A bad setting is reported as `jev: setting <VAR> is missing or invalid`. The value itself is never
