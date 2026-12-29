@@ -123,6 +123,37 @@ The env files hold the settings the commands read from their environment, such a
 `PGUSER` and, for the server, `JEV_HOST` and `TYPESAFE_API_KEY`. In a container the server also
 needs `JEV_BIND=0.0.0.0` for a published port to reach it.
 
+## Measuring the decisions log: `jev measure`
+
+Run `jev measure` with the read login selected by libpq's `PG*` environment variables, for
+example `PGUSER=jev_read jev measure --since 2026-12-02 --json`. Optional `--until DATE` and
+`--since DATE` include whole UTC days, and `--set-version HEX` keeps sets whose version starts
+with the given 8 to 64 lower-case hexadecimal characters. Without `--json`, the command prints
+a table. It checks the schema and only reads the decisions log.
+
+Each row is a question name, question set version and answering model. `asked` counts all asks,
+including reused copies; `answers` counts each original answer once. A label on the original or
+any copy applies to that answer, and the newest label wins. `accuracy` is the share of labelled
+answers whose top answer was right. For a yes/no question, `readings` shows how its labelled
+answers split between yes, no and not settled for each label. `hand-off rate` counts asks that
+were not settled or chose an escape option, using the cutoffs logged on each ask.
+
+`calibration error` groups labelled answers into ten probability bins and averages each bin's
+gap between stated probability and observed frequency, weighted by answers. The command prints
+it only from 30 labelled answers onward; 30 is a reporting floor, not enough by itself to judge
+a question. `cost share` splits each answered record's cost evenly across its questions. The
+overall cost includes costs on records without answers too. `replaced` reports the same answer,
+label and accuracy counts for answers whose text had secrets replaced on any ask in range.
+
+Every version covers a whole question set, so rewording one question starts new rows for the
+other questions in that set too. Nothing records caller decisions yet, so `answers with no
+decision recorded` equals every answered or reused record until a later slice adds that route.
+For now, only `jev_migrate` can write labels, so accuracy and calibration stay empty until
+labelling exists. The hand-off rate mixes the cutoffs logged over time; callers that send no
+cutoffs are logged with the defaults, which they might not apply themselves. Use `--since` after
+a refit. With `--set-version`, records with no question set, including most refusals, are absent
+from all totals. `jev-gate --check` adds a refused record on every run.
+
 - **Run it with an init,** `--init`, or `RunInit=true` in a Quadlet file. The image holds none, and
   without one the server doesn't stop as described above. The one-shot commands need it too,
   because Linux ignores a stop signal sent to a container's first process unless the program

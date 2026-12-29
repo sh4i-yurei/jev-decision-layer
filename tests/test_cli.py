@@ -343,7 +343,7 @@ def test_case_8_usage(monkeypatch, capsys):
         command(["--help"])
     assert exc.value.code == 0
     help_text = capsys.readouterr().out
-    for name in ("migrate", "check-schema", "purge"):
+    for name in ("migrate", "check-schema", "purge", "measure"):
         assert name in help_text
     assert "label" not in help_text and "serve" in help_text
     assert help_text.startswith("usage: jev ")
@@ -388,7 +388,10 @@ async def test_case_9_installed_script(cli_env):
     assert script.exists()
     result = subprocess.run([script, "--help"], capture_output=True, text=True)
     assert result.returncode == 0
-    assert all(name in result.stdout for name in ("migrate", "check-schema", "purge"))
+    assert all(
+        name in result.stdout
+        for name in ("migrate", "check-schema", "purge", "measure")
+    )
     async with await role_conn(cli_env, "jev_migrate") as conn:
         await schema.migrate(conn)
     env = os.environ.copy()
