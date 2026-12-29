@@ -2,13 +2,29 @@
 
 import argparse
 import asyncio
+from datetime import date
+import json
 import os
+import re
 import sys
 
 import psycopg
 import uvicorn
 
-from . import callers, decisions, scan, schema, server, upstream
+from . import callers, decisions, measure, scan, schema, server, upstream
+
+
+def _date(value):
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not a date: {value!r}") from exc
+
+
+def _version(value):
+    if not re.fullmatch(r"[0-9a-f]{8,64}", value):
+        raise argparse.ArgumentTypeError(f"not a version: {value!r}")
+    return value
 
 
 async def _run(args):
@@ -29,6 +45,14 @@ async def _run(args):
             message = f"schema current at version {version}"
         elif command == "serve":
             await schema.check_schema(conn)
+        elif command == "measure":
+            await schema.check_schema(conn)
+            message = await measure.report(
+                conn,
+                since=args.since,
+                until=args.until,
+                set_version=args.set_version,
+            )
         elif command == "caller" and args.action == "add":
             await schema.check_schema(conn)
             message = await callers.add(conn, args.name)
@@ -54,7 +78,10 @@ async def _run(args):
                 )
             ).serve()
         return 0
-    print(message)
+    if command == "measure":
+        print(json.dumps(message) if args.json else measure.plain(message))
+    else:
+        print(message)
     return 0
 
 
@@ -63,12 +90,24 @@ def main(argv=None):
     subcommands = parser.add_subparsers(dest="command", required=True)
     for name in ("migrate", "check-schema", "purge", "serve"):
         subcommands.add_parser(name)
+    measurement = subcommands.add_parser("measure")
+    measurement.add_argument("--since", type=_date)
+    measurement.add_argument("--until", type=_date)
+    measurement.add_argument("--set-version", type=_version)
+    measurement.add_argument("--json", action="store_true")
     actions = subcommands.add_parser("caller").add_subparsers(
         dest="action", required=True
     )
     for action in ("add", "revoke"):
         actions.add_parser(action).add_argument("name")
     args = parser.parse_args(argv)
+    if (
+        args.command == "measure"
+        and args.since
+        and args.until
+        and args.since > args.until
+    ):
+        measurement.error("--since is after --until")
     try:
         return asyncio.run(_run(args))
     except server.SettingsError as exc:
@@ -79,6 +118,9 @@ def main(argv=None):
         return 5
     except callers.CallerError as exc:
         print(f"jev: {exc}", file=sys.stderr)
+        return 2
+    except measure.UnknownVersion as exc:
+        print(f"jev: no question set starts with {exc}", file=sys.stderr)
         return 2
     except schema.SchemaError as exc:
         versions = (
