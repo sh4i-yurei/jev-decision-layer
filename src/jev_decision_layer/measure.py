@@ -115,10 +115,10 @@ async def report(
         "labels",
         "version_exists",
     )
-    fetched = await cursor.fetchall()
-    if set_version is not None and not fetched[0][-1]:
+    records = [dict(zip(columns, row)) for row in await cursor.fetchall()]
+    if set_version is not None and not records[0]["version_exists"]:
         raise UnknownVersion(set_version)
-    records = [dict(zip(columns, row)) for row in fetched if row[0] is not None]
+    records = [record for record in records if record["id"] is not None]
 
     result = {
         "since": since.isoformat() if since else None,
