@@ -154,12 +154,22 @@ async def test_n04_calibration_bins(log, capsys):
         opposite = first or i < 21
         entries.append(
             (
-                said({"edge": 0.8 if first else 0.85, "no": 0.1, "one": 1.0,
-                      "two": 0.95 if first else 0.65,
-                      "opposite": 0.8 if first else 0.2}),
-                {"edge": "true" if first else "false", "no": "false", "one": "true",
-                 "two": "true" if first else "false",
-                 "opposite": "true" if opposite else "false"},
+                said(
+                    {
+                        "edge": 0.8 if first else 0.85,
+                        "no": 0.1,
+                        "one": 1.0,
+                        "two": 0.95 if first else 0.65,
+                        "opposite": 0.8 if first else 0.2,
+                    }
+                ),
+                {
+                    "edge": "true" if first else "false",
+                    "no": "false",
+                    "one": "true",
+                    "two": "true" if first else "false",
+                    "opposite": "true" if opposite else "false",
+                },
             )
         )
     await seed(log, *entries)
@@ -315,7 +325,9 @@ async def test_n12_question_sets_stay_apart(log, capsys):
     )
     everything = await report(capsys)
     assert [(q["set_version"], q["question"]) for q in everything["questions"]] == [
-        (one.version, "q"), (two.version, "q"), (two.version, "r")
+        (one.version, "q"),
+        (two.version, "q"),
+        (two.version, "r"),
     ]
     for name in (one.version, one.version[:8]):
         only = await report(capsys, "--set-version", name)
@@ -338,7 +350,9 @@ async def test_n12_rows_follow_the_order_sets_were_first_used(log, capsys):
     await seed(
         log, *[(answered(questions=sets[n], answers=said_by), {}) for n in order]
     )
-    got = [(q["question"], q["set_version"]) for q in (await report(capsys))["questions"]]
+    got = [
+        (q["question"], q["set_version"]) for q in (await report(capsys))["questions"]
+    ]
     first_used = [sets[n].version for n in order[:4]]
     assert got == [(name, v) for name in ("b", "q") for v in first_used]
 
@@ -398,7 +412,14 @@ async def test_n16_the_table(log, capsys):
     record = said({"q": 0.9, "a\x1b[2J": 0.5}, cost_usd=Decimal("0.000084"))
     await seed(log, (record, {"q": "true"}))
     version = record.questions.version[:12]
-    limits = ("--since", "2026-01-01", "--until", "9999-12-31", "--set-version", version)
+    limits = (
+        "--since",
+        "2026-01-01",
+        "--until",
+        "9999-12-31",
+        "--set-version",
+        version,
+    )
     lines = (await text(capsys, *limits)).splitlines()
     assert lines[:6] == [
         f"covers: since 2026-01-01, until 9999-12-31, set version {version}",
@@ -442,10 +463,19 @@ async def test_n16_the_table_for_a_choice(log, capsys):
     [
         (["--since", "yesterday"], "argument --since: not a date: 'yesterday'"),
         (["--until", "2026-02-30"], "argument --until: not a date: '2026-02-30'"),
-        (["--since", "2026-12-03", "--until", "2026-12-02"], "--since is after --until"),
+        (
+            ["--since", "2026-12-03", "--until", "2026-12-02"],
+            "--since is after --until",
+        ),
         (["--set-version", "3"], "argument --set-version: not a version: '3'"),
-        (["--set-version", "ABCDEF12"], "argument --set-version: not a version: 'ABCDEF12'"),
-        (["--set-version", "a" * 65], f"argument --set-version: not a version: '{'a' * 65}'"),
+        (
+            ["--set-version", "ABCDEF12"],
+            "argument --set-version: not a version: 'ABCDEF12'",
+        ),
+        (
+            ["--set-version", "a" * 65],
+            f"argument --set-version: not a version: '{'a' * 65}'",
+        ),
     ],
     ids=["since", "until", "order", "short", "case", "long"],
 )
@@ -465,8 +495,15 @@ async def test_n18_a_wrong_schema(cli_env, monkeypatch, capsys):  # noqa: F811
 
 async def test_n19_nothing_changes(log, capsys):
     await seed(log, (said({"q": 0.9}), {"q": "true"}))
-    tables = ("question_sets", "records", "attempts", "labels", "spend_days",
-              "callers", "schema_migrations")
+    tables = (
+        "question_sets",
+        "records",
+        "attempts",
+        "labels",
+        "spend_days",
+        "callers",
+        "schema_migrations",
+    )
 
     async def contents():
         async with await role_conn(log, "jev_read") as conn:
@@ -486,7 +523,9 @@ async def test_n20_a_reused_answer_is_one_answer(log, capsys):
         replacements=1,
     )
     again = replace(old, questions=nouls("q"), received_at=now)
-    source, other = await seed(log, (old, {"q": "true"}), (said({"q": 0.1}, body="b"), {}))
+    source, other = await seed(
+        log, (old, {"q": "true"}), (said({"q": 0.1}, body="b"), {})
+    )
     async with await role_conn(log, "jev_runtime") as conn:
         copies = [await write_reused_copy(conn, source, again) for _ in range(30)]
         twin = await write_reused_copy(conn, other, said({"q": 0.1}, body="b"))
@@ -514,7 +553,11 @@ async def test_n20_a_reused_answer_is_one_answer(log, capsys):
             await write_label(conn, copy, "q", "false", "tester")
         await write_label(conn, twin, "q", "true", "tester")
     got = await q()
-    assert (got["labelled"], got["accuracy"], got["calibration_error"]) == (2, 0.0, None)
+    assert (got["labelled"], got["accuracy"], got["calibration_error"]) == (
+        2,
+        0.0,
+        None,
+    )
     async with await role_conn(log, "jev_migrate") as conn:
         await write_label(conn, source, "q", "true", "tester")
     got = await q()
@@ -573,3 +616,86 @@ async def test_n23_a_database_error(log, capsys):
     got = capsys.readouterr()
     assert (status, got.out) == (3, "")
     assert got.err.startswith("jev: database error: InsufficientPrivilege: ")
+
+
+async def test_review_f3_probability_one_joins_last_calibration_bin(log, capsys):
+    await seed(
+        log,
+        *[(said({"q": 1.0}), {"q": "false"})] * 15,
+        *[(said({"q": 0.9}), {"q": "true"})] * 15,
+    )
+    q = by_name(await report(capsys))["q"]
+    assert (q["labelled"], q["calibration_error"]) == (30, 0.45)
+
+
+async def test_review_f4_set_order_precedes_model_order(log, capsys):
+    first, second = nouls("q"), nouls("q", "r")
+    await seed(
+        log,
+        (
+            answered(
+                questions=first,
+                answers={"q": NoulAnswer(0.9)},
+                model_answered="jev-1.15.0",
+            ),
+            {},
+        ),
+        (
+            answered(
+                questions=second,
+                answers={"q": NoulAnswer(0.9), "r": NoulAnswer(0.9)},
+                model_answered="jev-1.14.0",
+            ),
+            {},
+        ),
+    )
+    got = [
+        (q["question"], q["set_version"], q["model"])
+        for q in (await report(capsys))["questions"]
+    ]
+    assert got == [
+        ("q", first.version, "jev-1.15.0"),
+        ("q", second.version, "jev-1.14.0"),
+        ("r", second.version, "jev-1.14.0"),
+    ]
+
+
+async def test_review_f5_logged_no_cutoff(log, capsys):
+    record = said({"q": 0.35}, cutoffs={"q": (0.8, 0.4)}, cutoffs_named=True)
+    await seed(log, (record, {"q": "false"}))
+    q = by_name(await report(capsys))["q"]
+    assert q["hand_off_rate"] == 0.0
+    assert q["readings"]["false"] == {"yes": 0, "no": 1, "not_settled": 0}
+
+
+async def test_review_f6_unprintable_model_is_escaped(log, capsys):
+    model = "jev\x1b[31m"
+    await seed(log, (said({"q": 0.9}, model_answered=model), {}))
+    table = await text(capsys)
+    assert ascii(model) in table
+    assert "\x1b" not in table
+
+
+async def test_review_f7_numeric_calibration_in_plain_report(log, capsys):
+    await seed(log, *[(said({"q": 0.9}, replacements=1), {"q": "true"})] * 30)
+    cells = (await text(capsys)).splitlines()[-1].split()
+    assert cells[7] == "0.1000"
+
+
+async def test_review_f8_numeric_replaced_accuracy_in_plain_report(log, capsys):
+    await seed(log, *[(said({"q": 0.9}, replacements=1), {"q": "true"})] * 30)
+    cells = (await text(capsys)).splitlines()[-1].split()
+    assert cells[-1] == "1.0000"
+
+
+async def test_review_f9_known_set_with_no_records_in_range(log, capsys):
+    record = said({"q": 0.9})
+    await seed(log, (record, {}))
+    limits = ("--set-version", record.questions.version[:8], "--since", "9999-01-01")
+    result = await report(capsys, *limits)
+    assert (result["records"], result["questions"], result["set_version"]) == (
+        0,
+        [],
+        record.questions.version[:8],
+    )
+    assert (await text(capsys, *limits)).endswith("\nno answers\n")

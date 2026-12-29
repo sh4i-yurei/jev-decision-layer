@@ -89,12 +89,10 @@ def _calibration(answers):
     bins = defaultdict(lambda: [Decimal(0), 0])
     for answer in labelled:
         probability = Decimal(str(answer["probability"]))
-        total, correct = bins[min(9, int(probability * 10))]
-        bins[min(9, int(probability * 10))] = [
-            total + probability,
-            correct + int(answer["calibration_true"]),
-        ]
-    gap = sum((abs(total - correct) for total, correct in bins.values()), Decimal(0))
+        bin_index = min(9, int(probability * 10))
+        bins[bin_index][0] += probability
+        bins[bin_index][1] += int(answer["calibration_true"])
+    gap = sum(abs(total - correct) for total, correct in bins.values())
     return _rate(gap, len(labelled))
 
 
@@ -117,9 +115,10 @@ async def report(
         "labels",
         "version_exists",
     )
-    records = [dict(zip(columns, row)) for row in await cursor.fetchall()]
-    if set_version is not None and not records[0]["version_exists"]:
+    fetched = await cursor.fetchall()
+    if set_version is not None and not fetched[0][-1]:
         raise UnknownVersion(set_version)
+    records = [dict(zip(columns, row)) for row in fetched if row[0] is not None]
 
     result = {
         "since": since.isoformat() if since else None,
@@ -128,15 +127,12 @@ async def report(
         "records": 0,
         "outcomes": {name: 0 for name in OUTCOMES},
         "undecided": 0,
-        "cost_usd": "0.000000000",
         "questions": [],
     }
     rows = {}
     first_set_use = {}
     total_cost = Decimal(0)
     for record in records:
-        if record["id"] is None:
-            continue
         result["records"] += 1
         result["outcomes"][record["outcome"]] += 1
         total_cost += record["cost_usd"] or Decimal(0)
@@ -168,7 +164,6 @@ async def report(
                 row["handed"] += reading == "not settled"
                 probability = wire["p"]
             else:
-                reading = None
                 row["handed"] += _escape(wire["choice"])
                 probability = wire["probabilities"][wire["choice"]]
             family = record["reused_from"] or record["id"]
@@ -186,11 +181,11 @@ async def report(
                         if wire["type"] == "noul"
                         else wire["choice"]
                     ),
-                    "reading": reading,
                     "replaced": False,
                 },
             )
-            answer["reading"] = reading  # records arrive in id order
+            if wire["type"] == "noul":
+                answer["reading"] = reading  # records arrive in id order
             answer["replaced"] |= record["replacements"] > 0
 
     result["cost_usd"] = _money(total_cost)
