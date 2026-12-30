@@ -207,7 +207,7 @@ def test_request_body_and_headers(run_gate):
     path, headers, body = requests[0]
     assert path == "/v1/systemone"
     assert headers["Authorization"] == f"Bearer {token}"
-    assert headers["X-Jev-Deadline-Seconds"] == "20"
+    assert headers["X-Jev-Deadline-Seconds"] == "18"
     assert headers["Content-Type"] == "application/json"
     assert body.decode() == wire.body_for(
         {"command": "touch /tmp/gate-probe"}, questions.GATE_QUESTIONS
@@ -874,3 +874,26 @@ def test_readme_hook_examples_parse():
         json.loads(claude)["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"] == "block"
     )
     assert json.loads(claude)["hooks"]["PreToolUse"][0]["hooks"][0]["args"] == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "sent", "hang_up"),
+    [(None, "18", 20), ("25", "23", 25), ("3", "1", 3), ("2", "1", 2), ("1", "1", 1)],
+)
+def test_deadline_11_the_gate_leaves_the_server_room(
+    run_gate, monkeypatch, setting, sent, hang_up
+):
+    from jev_decision_layer import gate
+
+    run, _answer, requests, _token = run_gate
+    limits = []
+    real = gate.asyncio.timeout
+
+    def recorded(seconds):
+        limits.append(seconds)
+        return real(seconds)
+
+    monkeypatch.setattr(gate.asyncio, "timeout", recorded)
+    assert run(settings={"JEV_GATE_DEADLINE": setting}) == (0, "", "")
+    assert requests[0][1]["X-Jev-Deadline-Seconds"] == sent
+    assert limits[0] == hang_up

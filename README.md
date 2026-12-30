@@ -14,11 +14,10 @@ rules in charge. The gate never approves a command.
 |---|---|
 | `JEV_GATE_URL` | Required server base URL. HTTPS, or HTTP to a loopback address only. |
 | `JEV_GATE_TOKEN` | Required caller token, 1 to 512 printable ASCII characters without spaces. Keep it in the harness process's environment, never in a settings file. |
-| `JEV_GATE_DEADLINE` | Optional whole-second deadline, 1 to 25; default 20. |
+| `JEV_GATE_DEADLINE` | Optional whole-second deadline, 1 to 25; default 20. The gate hangs up after this time and asks the server to give up 2 seconds sooner, but never under 1. |
 
 The gate does not use proxies from the environment. It sends the token and deadline to the
-server, and its own backstop ends a stalled request before the 30-second hook timeout. The
-server may ignore the deadline header until its deadline-handling build is merged.
+server, and its own backstop ends a stalled request before the 30-second hook timeout.
 
 ### Claude Code example
 
@@ -98,15 +97,59 @@ attempt's answer, and the request's one record holds every attempt.
 
 Limits to know when running the server:
 
-- There is no overall time limit. A request keeps trying until it gets an answer, its caller
-  leaves or the server stops. A DNS, TLS or network fault on the server's side counts as a lost
+- A request without a deadline has no overall time limit. It keeps trying until it gets an
+  answer, its caller leaves or the server stops. A DNS, TLS or network fault on the server's side counts as a lost
   connection, so callers wait instead of getting an error.
 - Nothing limits how many requests wait at once, and nothing caps what retries spend. Whether
   TypeSafe bills an attempt that timed out or broke off is unverified.
 - The record is written when the request ends, so a killed server loses a request that was still
   retrying.
-- During an outage `jev-gate` gives up at its own deadline, so its requests are recorded as
-  `abandoned` rather than `error`.
+- During an outage `jev-gate` asks the server to stop two seconds before the gate's own
+  deadline, so its requests are normally recorded as `timed_out`. With a gate deadline of
+  1 or 2 seconds, or if a slow database uses up that margin, the gate may leave first and
+  the request is recorded as `abandoned`.
+
+### The caller's deadline
+
+A caller can say how long it will wait with `X-Jev-Deadline-Seconds`, sent once, as a whole number
+from 1 to 3600 with no sign, spaces or leading zero. Anything else is refused with 422 and reason
+`deadline`. The time is counted from the request's arrival, so reading the body, waiting for and
+running the secret scan, every attempt and every wait all count.
+
+When the time runs out, the answer is 504 `{"error":"waited too long","record_id":N}` and the
+record is `timed_out`. The server does not start a wait or an attempt that would have less than
+half a second left, so the answer can come well before the deadline. An attempt still running at
+the deadline is cut off. An answer that has already arrived is still returned. A request with no
+header never gets a 504.
+
+### The outage on the health check
+
+Every 200 answer from `GET /healthz` has an `upstream` field. It is `ok`, or
+`failing since 2026-12-30T17:00:00+00:00` once failed attempts have spanned 15 minutes. The status
+code does not change with it. A failed attempt is one the server would try again, a 401, 402 or
+403, the retired model, or an attempt cut off by a deadline after running at least 5 seconds. An
+answer ends the streak. More than 5 minutes between two failures starts a new one, except between
+two refusals (401, 402, 403 or the retired model), which nothing retries.
+
+Known limits of the deadline and the health check:
+
+- At a gate setting of 3 or less, the server has one second for everything. On a busy machine a
+  scan takes 0.30 to 0.49 s, so the gate then often blocks without asking.
+- Closing a finished reply isn't limited. A caller that leaves while it closes is recorded as
+  `abandoned`.
+- Looking up the caller's token counts against the deadline but isn't cut off by it, so a slow
+  database can make the answer late.
+- A deadline that passes while the server is shutting down, before the request is stopped,
+  answers 504.
+- An outage that only callers with deadlines meet, less often than every 5 minutes, never shows.
+  A caller without a deadline retries at least every 90 seconds or so, and does show it. A
+  refused key, spent credit or a retired model does show, at the first refused call 15 minutes
+  or more after the first one.
+- A TypeSafe that hangs shows only through attempts that run for 5 seconds. A gate setting of 7
+  or less never gives one that long.
+- A restart forgets the streak, so a continuing outage shows again 15 minutes later.
+- Replies the server can't trust don't show as an outage. Each is an `error` record.
+- An attempt cut off by the deadline has no known cost.
 
 ### Stopping
 
