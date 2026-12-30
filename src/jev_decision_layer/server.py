@@ -6,9 +6,10 @@ import os
 import random
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +21,9 @@ from . import callers, decisions, intake, pin, scan, upstream, wire
 BODY_LIMIT = 1048576
 HEALTH_TIMEOUT = 5
 DRAIN_SECONDS = 10
+# How long failures must span to count as an outage, and how far apart two of them may be.
+OUTAGE_AFTER = timedelta(minutes=15)
+OUTAGE_GAP = timedelta(minutes=5)
 _PATH = urlsplit(pin.ENDPOINT).path
 
 
@@ -64,6 +68,59 @@ class Settings:
         if not scanner.is_absolute():
             raise SettingsError("JEV_BETTERLEAKS")
         return cls(host, key, port, bind, grace, scanner)
+
+
+class Outage:
+    """The current streak of failed attempts, as the health check reports it."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.since = self.latest = None
+        self.refused = False
+
+    def note(self, signal):
+        if signal == "answer":
+            self.since = None
+        elif signal is not None:
+            now = self.clock()
+            refused = signal == "refusal"
+            # Nothing retries a refused call, so a quiet spell between two doesn't end it.
+            if self.since is None or (
+                now - self.latest > OUTAGE_GAP and not (refused and self.refused)
+            ):
+                self.since = now
+            self.latest, self.refused = now, refused
+
+    def report(self):
+        if self.since is None or self.latest - self.since < OUTAGE_AFTER:
+            return "ok"
+        since = self.since.astimezone(timezone.utc).isoformat(timespec="seconds")
+        return "failing since " + since
+
+
+def _loop_time(deadline_at, monotonic):
+    """The deadline on the event loop's clock, by the time the injected clock has left."""
+    if deadline_at is None:
+        return None
+    return asyncio.get_running_loop().time() + (deadline_at - monotonic())
+
+
+async def _first(tasks, until):
+    """Wait until one task finishes or the event loop's clock reaches `until`."""
+    loop = asyncio.get_running_loop()
+    timeout = None if until is None else max(0, until - loop.time())
+    await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+
+
+async def _receive(receive, until):
+    """The caller's next message, or None when the time ran out first."""
+    reading = asyncio.create_task(receive())
+    try:
+        await _first({reading}, until)
+        # A message that is here wins over a deadline that fired at the same moment.
+        return reading.result() if reading.done() else None
+    finally:
+        reading.cancel()
 
 
 async def _connect():
@@ -118,6 +175,13 @@ async def _respond(send, record, record_id, result):
             ),
             extra,
         )
+    if record.outcome == "timed_out":
+        return await _answer(
+            send,
+            504,
+            _json({"error": "waited too long", "record_id": record_id}),
+            extra,
+        )
     if record.outcome == "error" and record.error == "server stopping":
         return await _answer(
             send,
@@ -131,9 +195,16 @@ async def _respond(send, record, record_id, result):
 
 
 def make_app(
-    settings, client, *, sleep=asyncio.sleep, rand=random.random, clock=upstream.utcnow
+    settings,
+    client,
+    *,
+    sleep=asyncio.sleep,
+    rand=random.random,
+    clock=upstream.utcnow,
+    monotonic=time.monotonic,
 ):
     abandoned = 0
+    outage = Outage(clock)
     requests = set()
     writes = set()
     # More scans at once finish no sooner and can push large ones past their limit.
@@ -151,6 +222,10 @@ def make_app(
                 # The type alone: a message can hold the caller's text.
                 print(f"jev: secret scan failed: {type(exc).__name__}", file=sys.stderr)
                 return intake.request_refusal(503, "scan")
+
+    def unsent(caller, received_at):
+        # No body and no questions: unscanned text is never stored.
+        return decisions.Record(caller, "timed_out", received_at, error="deadline")
 
     def spawn(record):
         task = asyncio.create_task(_write(record))
@@ -197,6 +272,7 @@ def make_app(
     async def handle(scope, receive, send):
         nonlocal abandoned
         received_at = datetime.now(timezone.utc)
+        arrived = monotonic()
         headers = scope["headers"]
         if any(name == b"origin" for name, _ in headers):
             return await _answer(send, 403, _json({"error": "origin"}))
@@ -212,7 +288,15 @@ def make_app(
                     send, 503, _json({"status": "database", "abandoned": abandoned})
                 )
             return await _answer(
-                send, 200, _json({"status": "ok", "abandoned": abandoned})
+                send,
+                200,
+                _json(
+                    {
+                        "status": "ok",
+                        "abandoned": abandoned,
+                        "upstream": outage.report(),
+                    }
+                ),
             )
 
         hosts = [value.decode("latin-1") for name, value in headers if name == b"host"]
@@ -254,10 +338,13 @@ def make_app(
             )
 
         result = scanning = forward = watch = write = None
+        record = deadline_at = None
         left = False
         replacements = 0
         try:
             checked = intake.check_headers(headers)
+            if not isinstance(checked, intake.Refused) and checked.deadline:
+                deadline_at = arrived + checked.deadline
             if isinstance(checked, intake.Refused):
                 result = checked
             elif any(
@@ -273,8 +360,13 @@ def make_app(
                 result = intake.request_refusal(413, "too_large")
             else:
                 body = bytearray()
+                # Taken once, so that a new chunk doesn't start the time again.
+                until = _loop_time(deadline_at, monotonic)
                 while True:
-                    message = await receive()
+                    message = await _receive(receive, until)
+                    if message is None:
+                        record = unsent(caller, received_at)
+                        break
                     if message["type"] == "http.disconnect":
                         left = True
                         abandoned += 1
@@ -292,15 +384,13 @@ def make_app(
                         result = intake.request_refusal(413, "too_large")
                         break
                     if not message.get("more_body", False):
-                        result = intake.check_body(bytes(body), checked)
+                        result = intake.check_body(bytes(body), checked.cutoffs)
                         break
 
             if isinstance(result, intake.Accepted):
                 scanning = asyncio.create_task(scan_state(result))
                 watch = asyncio.create_task(receive())
-                await asyncio.wait(
-                    {scanning, watch}, return_when=asyncio.FIRST_COMPLETED
-                )
+                await _first({scanning, watch}, _loop_time(deadline_at, monotonic))
                 if watch.done():
                     left = True
                     scanning.cancel()
@@ -315,15 +405,23 @@ def make_app(
                     write = spawn(record)
                     await asyncio.shield(write)
                     return
-                scanned = scanning.result()
-                if isinstance(scanned, intake.Refused):
+                if not scanning.done():
+                    scanning.cancel()
+                    await asyncio.wait([scanning])
                     watch.cancel()
-                    result = scanned
+                    record = unsent(caller, received_at)
                 else:
-                    sent = wire.body_for(scanned.state, result.questions)
-                    replacements = scanned.replacements
+                    scanned = scanning.result()
+                    if isinstance(scanned, intake.Refused):
+                        watch.cancel()
+                        result = scanned
+                    else:
+                        sent = wire.body_for(scanned.state, result.questions)
+                        replacements = scanned.replacements
 
-            if isinstance(result, intake.Refused):
+            if record is not None:
+                pass
+            elif isinstance(result, intake.Refused):
                 record = decisions.Record(
                     caller, "refused", received_at, refusal=result.record_text()
                 )
@@ -339,6 +437,9 @@ def make_app(
                         rand=rand,
                         clock=clock,
                         progress=progress,
+                        deadline_at=deadline_at,
+                        monotonic=monotonic,
+                        observe=outage.note,
                     )
                 )
                 await asyncio.wait(

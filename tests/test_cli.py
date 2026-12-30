@@ -612,7 +612,7 @@ async def test_case_26_serve_runs(serve_env, monkeypatch, capfd, constructed):
     async with jev_serve(monkeypatch, constructed) as serving:
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             got = await client.get(f"http://127.0.0.1:{serving.port}/healthz")
-        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0})
+        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0, "upstream": "ok"})
         assert "server" not in got.headers
         async with asyncio.timeout(5):
             while await runtime_connections(serve_env):
@@ -632,7 +632,7 @@ async def test_serve_listens_only_on_jev_bind(serve_env, monkeypatch, constructe
     async with jev_serve(monkeypatch, constructed) as serving:
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             got = await client.get(f"http://127.0.0.2:{serving.port}/healthz")
-        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0})
+        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0, "upstream": "ok"})
         with pytest.raises(ConnectionRefusedError):
             await asyncio.wait_for(
                 asyncio.open_connection("127.0.0.1", serving.port), 10

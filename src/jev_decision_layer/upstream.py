@@ -3,6 +3,7 @@
 import asyncio
 import random
 import re
+import sys
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -24,6 +25,12 @@ LIMITED_STATUSES = frozenset({408, 500, 502, 504})
 LOST = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 LIMITED_ATTEMPTS = 5
 WAIT_LIMIT = 60
+# An attempt with less time left than this would mostly be paid for and thrown away.
+LEAST_ATTEMPT = 0.5
+# A shorter attempt that the caller's deadline cut off says nothing about TypeSafe.
+HANGING_AFTER = 5
+# Every call fails on these, whatever the request says.
+REFUSAL_STATUSES = frozenset({401, 402, 403})
 
 
 @dataclass(frozen=True)
@@ -127,6 +134,7 @@ class Progress:
     """The attempts of one request so far, readable when it is cut off."""
 
     def __init__(self):
+        self.monotonic = time.monotonic
         self.finished: list[Attempt] = []
         # The running attempt's start as wall time and monotonic time.
         self.running: tuple[datetime, float] | None = None
@@ -135,7 +143,7 @@ class Progress:
         if self.running is None:
             return tuple(self.finished)
         started_at, started = self.running
-        cut = Attempt(started_at, time.monotonic() - started, None, error)
+        cut = Attempt(started_at, self.monotonic() - started, None, error)
         return (*self.finished, cut)
 
 
@@ -149,19 +157,68 @@ async def forward(
     rand=random.random,
     clock=utcnow,
     progress: Progress | None = None,
+    deadline_at: float | None = None,
+    monotonic=time.monotonic,
+    observe=lambda signal: None,
 ) -> Forwarded:
-    """Send the request, trying again while its failure may pass."""
+    """Send the request, trying again while its failure may pass and time is left.
+
+    `deadline_at` is on the `monotonic` clock. `observe` is told after each attempt what
+    it says about TypeSafe: `answer`, `refusal`, `failure` or None.
+    """
     if progress is None:
         progress = Progress()
+    progress.monotonic = monotonic
     failures = {"limited": 0, "unlimited": 0}
+    result = None
+
+    def left() -> float:
+        return float("inf") if deadline_at is None else deadline_at - monotonic()
+
+    def timed_out() -> Forwarded:
+        # The last failed attempt's reply stays on the record.
+        last = result or Forwarded(
+            "timed_out", pin.MODEL, None, None, None, None, None, None, None, None
+        )
+        return replace(
+            last,
+            outcome="timed_out",
+            error="deadline",
+            attempts=tuple(progress.finished),
+        )
+
     while True:
-        result, kind, headers = await _attempt(client, key, body, questions, progress)
+        if left() < LEAST_ATTEMPT:
+            return timed_out()
+        result, kind, headers = await _attempt(
+            client, key, body, questions, progress, deadline_at, observe
+        )
         if kind != "final":
             failures[kind] += 1
             if kind == "unlimited" or failures[kind] < LIMITED_ATTEMPTS:
-                await sleep(wait_for(headers, kind, failures[kind], rand, clock()))
+                wait = wait_for(headers, kind, failures[kind], rand, clock())
+                if left() - wait < LEAST_ATTEMPT:
+                    return timed_out()
+                await sleep(wait)
                 continue
         return replace(result, attempts=tuple(progress.finished))
+
+
+def _signal(outcome: str, status: int | None, kind: str) -> str | None:
+    """What one finished attempt says about whether TypeSafe is working."""
+    if outcome == "answered":
+        return "answer"
+    if outcome == "model_retired" or status in REFUSAL_STATUSES:
+        return "refusal"
+    return None if kind == "final" else "failure"
+
+
+async def _close(response: httpx.Response) -> None:
+    """Close a reply. What has been read stands, whatever closing does."""
+    try:
+        await response.aclose()
+    except Exception as exc:
+        print(f"jev: upstream close failed: {type(exc).__name__}", file=sys.stderr)
 
 
 async def _attempt(
@@ -170,10 +227,12 @@ async def _attempt(
     body: str,
     questions: QuestionSet,
     progress: Progress,
+    deadline_at: float | None,
+    observe,
 ):
     """One call: its result without attempts, its retry class and reply headers."""
     started_at = datetime.now(timezone.utc)
-    started = time.monotonic()
+    started = progress.monotonic()
     progress.running = (started_at, started)
     status = None
     headers = {}
@@ -188,24 +247,35 @@ async def _attempt(
     outcome = "error"
     error = None
 
+    response = None
+    loop = asyncio.get_running_loop()
+    until = None
+    if deadline_at is not None:
+        until = loop.time() + (deadline_at - progress.monotonic())
+    limit = asyncio.timeout_at(until)
+    cut = False
+
     try:
-        async with client.stream(
-            "POST",
-            pin.ENDPOINT,
-            content=body.encode("utf-8"),
-            headers={
-                "Authorization": "Bearer " + key,
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-            },
-        ) as response:
+        # The limit covers sending and reading. Closing comes after it, below.
+        async with limit:
+            request = client.build_request(
+                "POST",
+                pin.ENDPOINT,
+                content=body.encode("utf-8"),
+                headers={
+                    "Authorization": "Bearer " + key,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Accept-Encoding": "identity",
+                },
+            )
+            response = await client.send(request, stream=True)
             status = response.status_code
             headers = response.headers
             request_id = response.headers.get(pin.REQUEST_ID_HEADER)
             raw = bytearray()
             over_limit = False
-            async for chunk in response.aiter_raw():
+            async for chunk in response.stream:
                 remaining = REPLY_LIMIT - len(raw)
                 raw.extend(chunk[:remaining])
                 if len(chunk) > remaining:
@@ -249,11 +319,25 @@ async def _attempt(
         failure = exc
         error = "upstream " + type(exc).__name__
         raw_reply = None
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        cut = True
+    finally:
+        if response is not None:
+            await _close(response)
+
+    if cut or (failure is not None and limit.expired()):
+        # A cut attempt had no reply, so nothing of one is kept.
+        cut = True
+        status = None
+        headers = {}
+        request_id = raw_reply = None
+        outcome, error = "timed_out", "deadline"
 
     # No await between these two, so a cancel can't lose an attempt or count it twice.
-    progress.finished.append(
-        Attempt(started_at, time.monotonic() - started, status, error)
-    )
+    ran = progress.monotonic() - started
+    progress.finished.append(Attempt(started_at, ran, status, error))
     progress.running = None
     result = Forwarded(
         outcome,
@@ -267,4 +351,9 @@ async def _attempt(
         request_id,
         error,
     )
-    return result, retry_class(status, failure), headers
+    kind = "final" if cut else retry_class(status, failure)
+    if cut:
+        observe("failure" if ran >= HANGING_AFTER else None)
+    else:
+        observe(_signal(outcome, status, kind))
+    return result, kind, headers

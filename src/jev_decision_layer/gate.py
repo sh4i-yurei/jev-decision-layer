@@ -111,7 +111,8 @@ async def _post(address, token, deadline, body):
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
-        "X-Jev-Deadline-Seconds": str(deadline),
+        # Sooner than the gate hangs up, so that the server can answer first.
+        "X-Jev-Deadline-Seconds": str(max(1, deadline - 2)),
     }
     try:
         async with asyncio.timeout(deadline):

@@ -89,24 +89,24 @@ def test_case_2_cutoffs():
     from jev_decision_layer import intake
 
     cutoffs = intake.check_headers([(b"x-jev-cutoffs", b'{"sec":[0.8,0.2]}')])
-    assert cutoffs == {"sec": [0.8, 0.2]}
-    result = intake.check_body(request(), cutoffs)
+    assert cutoffs == intake.Headers({"sec": [0.8, 0.2]}, None)
+    result = intake.check_body(request(), cutoffs.cutoffs)
     assert result.cutoffs_named is True
     assert result.questions.cutoffs["sec"] == (0.8, 0.2)
 
     empty = intake.check_headers([(b"x-jev-cutoffs", b"{}")])
-    assert empty == {}
-    result = intake.check_body(request(), empty)
+    assert empty == intake.Headers({}, None)
+    result = intake.check_body(request(), empty.cutoffs)
     assert result.cutoffs_named is True
     assert result.questions.cutoffs["sec"] == (0.7, 0.3)
 
-    assert intake.check_headers([]) is None
+    assert intake.check_headers([]) == intake.Headers(None, None)
 
     for name in ("kind", "nope"):
         header = json.dumps({name: [0.8, 0.2]}).encode()
         named = intake.check_headers([(b"x-jev-cutoffs", header)])
-        assert named == {name: [0.8, 0.2]}
-        assert intake.check_body(request(), named) == intake.Refused(
+        assert named.cutoffs == {name: [0.8, 0.2]}
+        assert intake.check_body(request(), named.cutoffs) == intake.Refused(
             422, (Refusal(name, "bad_cutoffs", RULES["bad_cutoffs"]),)
         )
 
@@ -134,7 +134,9 @@ def test_case_3_encoding():
     ):
         assert intake.check_headers(headers) == refused
 
-    assert intake.check_headers([(b"content-encoding", b"Identity")]) is None
+    assert intake.check_headers(
+        [(b"content-encoding", b"Identity")]
+    ) == intake.Headers(None, None)
 
     both = [(b"x-jev-cutoffs", b"{"), (b"content-encoding", b"gzip")]
     assert intake.check_headers(both) == refused
@@ -231,6 +233,8 @@ def test_request_rules_are_exactly_the_table():
         "shape": "The request body must be a JSON object with exactly the keys state, model and questions.",
         "model": MODEL_MESSAGE,
         "too_large": "The request body may be at most 1,048,576 bytes.",
+        "deadline": "X-Jev-Deadline-Seconds must be sent at most once, as a whole "
+        "number from 1 to 3600.",
     }
 
 
@@ -255,7 +259,7 @@ def test_unrelated_headers_are_ignored():
     from jev_decision_layer import intake
 
     headers = [(b"host", b"jev"), (b"content-type", b"application/json")]
-    assert intake.check_headers(headers) is None
+    assert intake.check_headers(headers) == intake.Headers(None, None)
 
 
 def test_results_are_frozen():
@@ -267,3 +271,18 @@ def test_results_are_frozen():
         accepted.state = {}
     with pytest.raises(FrozenInstanceError):
         refused.status = 200
+
+
+def test_deadline_header():
+    from jev_decision_layer import intake
+
+    name = b"x-jev-deadline-seconds"
+    for value in (b"1", b"25", b"999", b"3600"):
+        assert intake.check_headers([(name, value)]) == intake.Headers(None, int(value))
+    both = [(name, b"25"), (b"x-jev-cutoffs", b"{}")]
+    assert intake.check_headers(both) == intake.Headers({}, 25)
+    refused = intake.Refused(422, (request_refusal("deadline"),))
+    for value in (b"0", b"3601", b"10000", b"025", b"+5", b"-5", b"2.5", b"2 5", b""):
+        assert intake.check_headers([(name, value)]) == refused, value
+    assert intake.check_headers([(name, b"9" * 5000)]) == refused
+    assert intake.check_headers([(name, b"25"), (name, b"25")]) == refused

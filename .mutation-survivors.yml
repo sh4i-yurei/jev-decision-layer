@@ -130,41 +130,41 @@
   reason: json.dumps treats allow_nan=None and allow_nan=False identically; both refuse non-finite numbers.
 - mutant: jev_decision_layer.wire.xǁReplyErrorǁ__init____mutmut_2
   reason: The reply contract requires a ValueError carrying .reason but does not specify the exception message; replacing the message with None leaves the required behavior unchanged.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_104
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_122
   reason: When Content-Encoding is absent, both identity and IDENTITY pass after lowercasing; a present value does not use the default.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_133
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_151
   reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_134
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_152
   reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_28
-  reason: HTTPX 0.29.0 normalizes the lowercase post method to POST before sending it.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_31
-  reason: Python resolves UTF-8 and utf-8 to the same codec, so the sent body bytes are identical.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_33
-  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_34
-  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_40
-  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_41
-  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
+  reason: HTTPX 0.29.0 normalizes the lowercase post method to POST before sending it.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_43
+  reason: Python resolves UTF-8 and utf-8 to the same codec, so the sent body bytes are identical.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_45
-  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_46
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_52
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_53
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_57
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_50
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_58
+  reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_62
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_51
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_63
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_59
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_77
   reason: None and False are both false at the only over_limit branch; the flag is set to True on the same oversized chunks.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_9
   reason: A completed response replaces the initial raw_reply value, and every caught RequestError resets it to None before returning.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_77
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_95
   reason: bytes.decode defaults to utf-8, the same codec supplied explicitly, with the same backslashreplace error handling.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_80
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_98
   reason: Python resolves UTF-8 and utf-8 to the same codec, so raw_reply text is identical.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_102
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_120
   reason: HTTPX response headers are case-insensitive; either Content-Encoding spelling reads the same value.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_3
   reason: HTTPX 0.29.0 treats trust_env=None like False; the no-proxy behavior is unchanged.
@@ -178,7 +178,7 @@
   reason: D13. connect_timeout 11 instead of 10 changes only how long a hung database is waited for; no test can tell 10 from 11 without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_14
   reason: D13. Dropping the timeout argument changes only how long a hung database is waited for when PGCONNECT_TIMEOUT is unset; when it is set the argument is already empty.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_113
+- mutant: jev_decision_layer.server.x_make_app__mutmut_128
   reason: D13. HEALTH_TIMEOUT 5 changes only how long /healthz waits on a hung database; no test can tell it from no limit without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_11
   reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
@@ -190,9 +190,9 @@
   reason: Equivalent. psycopg's AsyncConnection.connect takes conninfo="" by default, so leaving the empty conninfo out connects from the same environment.
 - mutant: jev_decision_layer.server.x__json__mutmut_12
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_148
+- mutant: jev_decision_layer.server.x_make_app__mutmut_165
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_220
+- mutant: jev_decision_layer.server.x_make_app__mutmut_237
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
 - mutant: jev_decision_layer.server.x__respond__mutmut_43
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
@@ -202,27 +202,27 @@
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
 - mutant: jev_decision_layer.server.x__json__mutmut_3
   reason: Equivalent. json.dumps tests ensure_ascii for truth, and None is false like False, so the bytes are the same.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_116
+- mutant: jev_decision_layer.server.x_make_app__mutmut_131
   reason: Equivalent. SQL keywords are case-insensitive, so SELECT 1 and select 1 run the same query.
 - mutant: jev_decision_layer.server.x__number__mutmut_10
   reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT or JEV_GRACE_SECONDS value containing X, and the decimal check refuses any such value before digits is used.
 - mutant: jev_decision_layer.server.x__number__mutmut_21
   reason: Equivalent. A six-digit value with its leading zeros stripped is at least 100000, which both range checks refuse either way, 1 to 65535 for JEV_PORT and 1 to 15 for JEV_GRACE_SECONDS.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_304
+- mutant: jev_decision_layer.server.x_make_app__mutmut_326
   reason: Equivalent on the served path. Stripping X as well as 0 differs only for a content-length holding X, and h11 under uvicorn (D1) refuses any content-length that is not all digits before the app sees it.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_364
+- mutant: jev_decision_layer.server.x_make_app__mutmut_402
   reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_366
+- mutant: jev_decision_layer.server.x_make_app__mutmut_404
   reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_79
+- mutant: jev_decision_layer.server.x_make_app__mutmut_93
   reason: Equivalent. Discarding None leaves each finished request task in the set the drain waits on, and asyncio.wait returns at once for tasks already done, so the drain ends at the same moment and every reply, record and count is the same; only the set's memory grows.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_284
+- mutant: jev_decision_layer.server.x_make_app__mutmut_302
   reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
-- mutant: jev_decision_layer.gate.x__post__mutmut_15
+- mutant: jev_decision_layer.gate.x__post__mutmut_22
   reason: Passing None instead of False for trust_env has the same proxy behavior in the pinned HTTPX version; the environment-proxy behavior test checks the observable outcome.
-- mutant: jev_decision_layer.gate.x__post__mutmut_16
+- mutant: jev_decision_layer.gate.x__post__mutmut_23
   reason: Passing None instead of False for follow_redirects has the same redirect behavior in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
-- mutant: jev_decision_layer.gate.x__post__mutmut_18
+- mutant: jev_decision_layer.gate.x__post__mutmut_25
   reason: Omitting follow_redirects uses the same false default in the pinned HTTPX version; the 307 behavior test checks the observable outcome.
 - mutant: jev_decision_layer.gate.x__input__mutmut_2
   reason: A complete finite stdin stream yields the same bytes with read(None) as with the bounded read; size validation still rejects an oversized payload, and the alarm still stops an unclosed stream. The difference is memory use while reading, which the acceptance and refusal contract does not distinguish.
@@ -354,11 +354,11 @@
   reason: D7. --no-banner changes only what the scanner writes to stderr, which scrub never reads.
 - mutant: jev_decision_layer.scan.x__in_thread__mutmut_6
   reason: The function runs in the pool without the copy of the caller's context. Neither _prepare nor _finish, nor anything they call, reads a context variable, so scrub returns the same result either way.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_48
+- mutant: jev_decision_layer.server.x_make_app__mutmut_62
   reason: Executor.shutdown only tests whether wait is true, so None and False both return without waiting.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_286
+- mutant: jev_decision_layer.server.x_make_app__mutmut_304
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
-- mutant: jev_decision_layer.server.x_make_app__mutmut_287
+- mutant: jev_decision_layer.server.x_make_app__mutmut_305
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.scan.x_check_scanner__mutmut_15
   reason: hashlib takes a digest name in either case, so SHA256 and sha256 give the same digest.

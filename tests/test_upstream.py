@@ -781,3 +781,12 @@ async def test_a_broken_off_200_is_retried():
         "answered",
         [(200, "upstream ReadError"), (200, None)],
     )
+
+
+@pytest.mark.anyio
+async def test_deadline_a_timeout_that_is_not_the_deadlines_is_not_taken_for_it():
+    def handler(request):
+        raise TimeoutError("not the limit")
+
+    with pytest.raises(TimeoutError, match="not the limit"):
+        await run(handler, deadline_at=time.monotonic() + 30)
