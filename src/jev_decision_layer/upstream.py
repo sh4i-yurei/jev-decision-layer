@@ -1,9 +1,13 @@
-"""One TypeSafe attempt and its record-ready result."""
+"""TypeSafe attempts, the waits between them, and their record-ready result."""
 
+import asyncio
+import random
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -14,6 +18,12 @@ from .questions import QuestionSet
 
 
 REPLY_LIMIT = 1048576
+# Failures that pass on their own are tried until they do; these others only a few times.
+UNLIMITED_STATUSES = frozenset({429, 503, 529})
+LIMITED_STATUSES = frozenset({408, 500, 502, 504})
+LOST = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+LIMITED_ATTEMPTS = 5
+WAIT_LIMIT = 60
 
 
 @dataclass(frozen=True)
@@ -69,12 +79,104 @@ def make_client(transport=None) -> httpx.AsyncClient:
     )
 
 
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def retry_class(status: int | None, exc: Exception | None) -> str:
+    """`unlimited`, `limited` or `final`: whether an attempt is worth repeating."""
+    # A status other than success says what happened even when its body broke off.
+    if exc is not None and (status is None or 200 <= status < 300):
+        return "unlimited" if isinstance(exc, LOST) else "final"
+    if status in UNLIMITED_STATUSES:
+        return "unlimited"
+    return "limited" if status in LIMITED_STATUSES else "final"
+
+
+def _sent_wait(headers, now: datetime) -> float | None:
+    """The seconds the reply asks for, or None when it names none that can be read."""
+    value = headers.get("retry-after-ms", "")
+    if re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+        return float(value) / 1000
+    value = headers.get("retry-after", "")
+    # float, not int: int refuses thousands of digits.
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    try:
+        return (parsedate_to_datetime(value) - now).total_seconds()
+    except Exception:
+        # The date parser's errors aren't a fixed list, and one that escaped here
+        # would lose the request's record.
+        return None
+
+
+def wait_for(headers, kind: str, failures: int, rand, now: datetime) -> float:
+    """The seconds to wait after the `failures`th failure of class `kind`."""
+    if kind == "unlimited":
+        # The power stays a whole number: a float overflows after about 1,000.
+        own = min(WAIT_LIMIT, 2 ** (failures - 1)) * (0.5 + rand() / 2)
+    else:
+        own = 2 ** (failures - 1)
+    sent = _sent_wait(headers, now)
+    # A sent wait can only lengthen ours, so a sent 0 can't make the loop spin.
+    return own if sent is None else max(own, min(WAIT_LIMIT, sent))
+
+
+class Progress:
+    """The attempts of one request so far, readable when it is cut off."""
+
+    def __init__(self):
+        self.finished: list[Attempt] = []
+        # The running attempt's start as wall time and monotonic time.
+        self.running: tuple[datetime, float] | None = None
+
+    def attempts(self, error: str) -> tuple[Attempt, ...]:
+        if self.running is None:
+            return tuple(self.finished)
+        started_at, started = self.running
+        cut = Attempt(started_at, time.monotonic() - started, None, error)
+        return (*self.finished, cut)
+
+
 async def forward(
-    client: httpx.AsyncClient, key: str, body: str, questions: QuestionSet
+    client: httpx.AsyncClient,
+    key: str,
+    body: str,
+    questions: QuestionSet,
+    *,
+    sleep=asyncio.sleep,
+    rand=random.random,
+    clock=utcnow,
+    progress: Progress | None = None,
 ) -> Forwarded:
+    """Send the request, trying again while its failure may pass."""
+    if progress is None:
+        progress = Progress()
+    failures = {"limited": 0, "unlimited": 0}
+    while True:
+        result, kind, headers = await _attempt(client, key, body, questions, progress)
+        if kind != "final":
+            failures[kind] += 1
+            if kind == "unlimited" or failures[kind] < LIMITED_ATTEMPTS:
+                await sleep(wait_for(headers, kind, failures[kind], rand, clock()))
+                continue
+        return replace(result, attempts=tuple(progress.finished))
+
+
+async def _attempt(
+    client: httpx.AsyncClient,
+    key: str,
+    body: str,
+    questions: QuestionSet,
+    progress: Progress,
+):
+    """One call: its result without attempts, its retry class and reply headers."""
     started_at = datetime.now(timezone.utc)
     started = time.monotonic()
+    progress.running = (started_at, started)
     status = None
+    headers = {}
+    failure = None
     request_id = None
     raw_reply = None
     model_answered = None
@@ -98,6 +200,7 @@ async def forward(
             },
         ) as response:
             status = response.status_code
+            headers = response.headers
             request_id = response.headers.get(pin.REQUEST_ID_HEADER)
             raw = bytearray()
             over_limit = False
@@ -142,11 +245,16 @@ async def forward(
                     input_tokens, output_tokens = usage
                     cost_usd = wire.cost_for(input_tokens)
     except httpx.RequestError as exc:
+        failure = exc
         error = "upstream " + type(exc).__name__
         raw_reply = None
 
-    attempt = Attempt(started_at, time.monotonic() - started, status, error)
-    return Forwarded(
+    # No await between these two, so a cancel can't lose an attempt or count it twice.
+    progress.finished.append(
+        Attempt(started_at, time.monotonic() - started, status, error)
+    )
+    progress.running = None
+    result = Forwarded(
         outcome,
         pin.MODEL,
         model_answered,
@@ -157,5 +265,6 @@ async def forward(
         cost_usd,
         request_id,
         error,
-        (attempt,),
+        (),
     )
+    return result, retry_class(status, failure), headers

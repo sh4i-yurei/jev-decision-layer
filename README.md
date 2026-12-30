@@ -82,6 +82,32 @@ Its environment:
 A bad setting is reported as `jev: setting <VAR> is missing or invalid`. The value itself is never
 printed.
 
+### Retries
+
+A request that meets a failure which may pass is sent again. The caller sees only the last
+attempt's answer, and the request's one record holds every attempt.
+
+- After a 429, 503 or 529, a timeout or a lost connection, the server keeps trying. The wait
+  starts at about 1 s, doubles each time up to 60 s, and is shortened by a random part of up to
+  half.
+- After a 408, 500, 502 or 504, the fifth such failure ends the request with 502. The waits are
+  1, 2, 4 and 8 s.
+- A `retry-after-ms` or `Retry-After` header can lengthen a wait, up to 60 s. It never shortens
+  one.
+- Any other failure ends the request at once.
+
+Limits to know when running the server:
+
+- There is no overall time limit. A request keeps trying until it gets an answer, its caller
+  leaves or the server stops. A DNS, TLS or network fault on the server's side counts as a lost
+  connection, so callers wait instead of getting an error.
+- Nothing limits how many requests wait at once, and nothing caps what retries spend. Whether
+  TypeSafe bills an attempt that timed out or broke off is unverified.
+- The record is written when the request ends, so a killed server loses a request that was still
+  retrying.
+- During an outage `jev-gate` gives up at its own deadline, so its requests are recorded as
+  `abandoned` rather than `error`.
+
 ### Stopping
 
 On SIGTERM or Ctrl-C the server stops taking connections and gives requests in flight the grace

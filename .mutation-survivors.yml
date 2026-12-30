@@ -130,41 +130,41 @@
   reason: json.dumps treats allow_nan=None and allow_nan=False identically; both refuse non-finite numbers.
 - mutant: jev_decision_layer.wire.xǁReplyErrorǁ__init____mutmut_2
   reason: The reply contract requires a ValueError carrying .reason but does not specify the exception message; replacing the message with None leaves the required behavior unchanged.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_100
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_104
   reason: When Content-Encoding is absent, both identity and IDENTITY pass after lowercasing; a present value does not use the default.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_129
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_133
   reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_130
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_134
   reason: The changed comparison repeats usage_of on an answered reply, but check_reply has already accepted the same usage and the repeated pure calculation returns the same tokens and cost.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_25
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_28
   reason: HTTPX 0.29.0 normalizes the lowercase post method to POST before sending it.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_28
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_31
   reason: Python resolves UTF-8 and utf-8 to the same codec, so the sent body bytes are identical.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_30
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_33
   reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_31
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_34
   reason: HTTP field names are case-insensitive; HTTPX sends the same Authorization value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_37
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_40
   reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_38
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_41
   reason: HTTP field names are case-insensitive; HTTPX sends the same Content-Type value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_42
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_45
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_43
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_46
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_47
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_50
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_48
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_51
   reason: HTTP field names are case-insensitive; HTTPX sends the same Accept-Encoding value with either spelling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_55
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_59
   reason: None and False are both false at the only over_limit branch; the flag is set to True on the same oversized chunks.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_6
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_9
   reason: A completed response replaces the initial raw_reply value, and every caught RequestError resets it to None before returning.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_73
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_77
   reason: bytes.decode defaults to utf-8, the same codec supplied explicitly, with the same backslashreplace error handling.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_76
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_80
   reason: Python resolves UTF-8 and utf-8 to the same codec, so raw_reply text is identical.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_98
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_102
   reason: HTTPX response headers are case-insensitive; either Content-Encoding spelling reads the same value.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_3
   reason: HTTPX 0.29.0 treats trust_env=None like False; the no-proxy behavior is unchanged.
@@ -362,3 +362,13 @@
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.scan.x_check_scanner__mutmut_15
   reason: hashlib takes a digest name in either case, so SHA256 and sha256 give the same digest.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_7
+  reason: Equivalent. An empty string differs from None only at retry_class's exception test, which then applies when no status or a success status is there. A reply with no status always has a real exception, and a success status with no exception is final either way.
+- mutant: jev_decision_layer.upstream.x__sent_wait__mutmut_7
+  reason: Equivalent. HTTPX response headers are case-insensitive, and the only other headers passed are an empty dict.
+- mutant: jev_decision_layer.upstream.x__sent_wait__mutmut_23
+  reason: Equivalent. HTTPX response headers are case-insensitive, and the only other headers passed are an empty dict.
+- mutant: jev_decision_layer.upstream.x__sent_wait__mutmut_8
+  reason: Equivalent. An absent header defaulting to XXXX is as unreadable as an empty one, so Retry-After is read next.
+- mutant: jev_decision_layer.upstream.x__sent_wait__mutmut_24
+  reason: Equivalent. An absent header defaulting to XXXX is neither digits nor a date, so it gives no sent wait, as an empty one does.

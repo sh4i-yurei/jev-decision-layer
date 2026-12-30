@@ -40,11 +40,11 @@ SLOW = 240  # seconds for a pull or a build on a cold machine
 # Runs inside the server's container: the server listens only on that loopback.
 CLIENT = """
 import http.client, sys, time
-method, path, token, body = sys.argv[1:]
+method, path, token, body, patience = sys.argv[1:]
 headers = {"authorization": "Bearer " + token, "content-type": "application/json"}
 end = time.monotonic() + 30
 while True:
-    connection = http.client.HTTPConnection("127.0.0.1", 8470, timeout=30)
+    connection = http.client.HTTPConnection("127.0.0.1", 8470, timeout=int(patience))
     try:
         connection.request(method, path, body or None, headers)
         break
@@ -225,17 +225,29 @@ def server(image, database, token):
         yield name
 
 
-def send(server, method, path, token="", body=""):
-    return ok("exec", server, "python", "-c", CLIENT, method, path, token, body)
+def client(server, method, path, token="", body="", patience=30):
+    script = ("exec", server, "python", "-c", CLIENT)
+    return run(*script, method, path, token, body, str(patience))
 
 
-def ask(server, token, instructions):
-    question = {"type": "noul", "instructions": instructions}
-    body = {"model": pin.MODEL, "state": "hello", "questions": {"q": question}}
-    status, answer = send(
-        server, "POST", "/v1/systemone", token, json.dumps(body)
-    ).split(" ", 1)
-    return int(status), json.loads(answer)
+def send(*args):
+    done = client(*args)
+    assert done.returncode == 0, (args, done.stdout, done.stderr)
+    return done.stdout.strip()
+
+
+def question(instructions):
+    noul = {"type": "noul", "instructions": instructions}
+    body = {"model": pin.MODEL, "state": "hello", "questions": {"q": noul}}
+    return "POST", "/v1/systemone", json.dumps(body)
+
+
+def attempts(database):
+    """The newest record's outcome, and the error of each of its attempts in order."""
+    query = """select r.outcome, a.error from attempts a join records r on r.id = a.record_id
+        where r.id = (select max(id) from records) order by a.n"""
+    psql = ("psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "jev", "-At", "-c", query)
+    return ok("exec", database, *psql).splitlines()
 
 
 def test_1_refuses_a_database_without_its_tables(unmigrated):
@@ -246,16 +258,24 @@ def test_2_runs_the_commands(token):
     pass
 
 
-def test_3_answers_and_scans(server, token):
+def test_3_retries_and_scans(server, token, database):
     assert send(server, "GET", "/healthz").startswith("200 ")
 
-    status, answer = ask(server, token, "Is this fine?")
-    assert status == 502 and "record_id" in answer, (status, answer)
+    # Nothing here can reach TypeSafe, so the server tries until the caller gives up.
+    method, path, body = question("Is this fine?")
+    left = client(server, method, path, token, body, patience=4)
+    assert left.returncode != 0 and "TimeoutError" in left.stderr, left
+    end = time.monotonic() + 10
+    while not (found := attempts(database)):
+        assert time.monotonic() < end, "no record of the caller that left"
+        time.sleep(0.2)
+    assert len(found) >= 2 and found[0] == "abandoned|upstream ConnectError", found
 
     letters = random.Random(7).choices(string.ascii_letters + string.digits, k=36)
     secret = "gh" + "p_" + "".join(letters)
-    status, answer = ask(server, token, f"Is this fine? {secret}")
-    assert status == 422 and "secret_question" in json.dumps(answer), (status, answer)
+    method, path, body = question(f"Is this fine? {secret}")
+    answer = send(server, method, path, token, body)
+    assert answer.startswith("422 ") and "secret_question" in answer, answer
 
 
 def test_4_stops_cleanly(server):
