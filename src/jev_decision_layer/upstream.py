@@ -38,7 +38,8 @@ class Forwarded:
     cost_usd: Decimal | None
     request_id: str | None
     error: str | None
-    attempts: tuple[Attempt, ...]
+    # One call leaves this empty; `forward` fills in every attempt of the request.
+    attempts: tuple[Attempt, ...] = ()
 
     def to_record(
         self,
@@ -265,6 +266,5 @@ async def _attempt(
         cost_usd,
         request_id,
         error,
-        (),
     )
     return result, retry_class(status, failure), headers

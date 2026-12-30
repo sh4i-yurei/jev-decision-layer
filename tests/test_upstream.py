@@ -742,6 +742,13 @@ async def test_final_failures_are_not_retried(item):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("failure", [httpx.ProxyError, httpx.LocalProtocolError])
+async def test_a_failure_with_no_reply_has_no_request_id_or_reply(failure):
+    result, _, _ = await retried(failure("bad"))
+    assert (result.request_id, result.raw_reply) == (None, None)
+
+
+@pytest.mark.anyio
 async def test_an_oversized_500_is_retried():
     _, attempts, _ = await retried(reply(500, b"x" * (REPLY_LIMIT + 1)))
     assert len(attempts) == 5
