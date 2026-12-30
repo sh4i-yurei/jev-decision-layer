@@ -33,7 +33,14 @@ from jev_decision_layer.questions import QuestionSet
 from test_intake import ROUTER, request
 from test_scan import running as process_running
 from test_scan import token as secret_token
-from test_upstream import GOOD, REQUEST_ID, UNKNOWN, response
+from test_upstream import (
+    GOOD,
+    REQUEST_ID,
+    UNKNOWN,
+    Replay,
+    Waits,
+    response,
+)
 
 
 KEY = "sk-marker-03b3-example"
@@ -41,7 +48,13 @@ KEY = "sk-marker-03b3-example"
 
 @asynccontextmanager
 async def prepared(
-    pg_db, monkeypatch, handler, caller_name="tool-one", host="jev.test", scanner=None
+    pg_db,
+    monkeypatch,
+    handler,
+    caller_name="tool-one",
+    host="jev.test",
+    scanner=None,
+    **options,
 ):
     """The app on a migrated database with one caller, before any server runs it."""
     from jev_decision_layer import server
@@ -67,6 +80,7 @@ async def prepared(
                     scanner=scanner or scanner_archive.binary(),
                 ),
                 upstream_client,
+                **options,
             ),
             token,
         )
@@ -515,10 +529,10 @@ async def test_leading_zero_declared_length_is_numeric(pg_db, monkeypatch):
 async def test_case_17_retired_and_network_error(pg_db, monkeypatch):
     handlers = [
         lambda _: response(400, UNKNOWN),
-        lambda _: (_ for _ in ()).throw(httpx.ConnectError("offline")),
+        lambda _: (_ for _ in ()).throw(httpx.ProxyError("offline")),
     ]
     for handler, status, expected in zip(
-        handlers, (410, 502), ("model_retired", "upstream ConnectError")
+        handlers, (410, 502), ("model_retired", "upstream ProxyError")
     ):
         async with running(pg_db, monkeypatch, handler, f"tool-{status}") as (
             client,
@@ -1127,10 +1141,10 @@ async def test_case_24b_finished_answer_survives_a_stop(pg_db, monkeypatch):
     original = app_module.upstream.forward
     state = {}
 
-    async def forward(*args):
+    async def forward(*args, **kwargs):
         (request_task,) = state["server"].instance.server_state.tasks
         asyncio.current_task().add_done_callback(lambda _: request_task.cancel())
-        state["forwarded"] = await original(*args)
+        state["forwarded"] = await original(*args, **kwargs)
         return state["forwarded"]
 
     monkeypatch.setattr(app_module.upstream, "forward", forward)
@@ -1714,10 +1728,10 @@ async def test_scan_case_7_a_finished_answer_keeps_the_count_through_a_stop(
     original = app_module.upstream.forward
     state = {}
 
-    async def forward(*args):
+    async def forward(*args, **kwargs):
         (request_task,) = state["server"].instance.server_state.tasks
         asyncio.current_task().add_done_callback(lambda _: request_task.cancel())
-        return await original(*args)
+        return await original(*args, **kwargs)
 
     monkeypatch.setattr(app_module.upstream, "forward", forward)
     async with scanning(pg_db, monkeypatch, Seen()) as (server, token, _):
@@ -1998,3 +2012,109 @@ async def test_scan_case_3_a_refusal_leaves_no_receive_waiting(pg_db, monkeypatc
         await asyncio.wait_for(app(post_scope(token), receive, send), 10)
         await asyncio.wait_for(cancelled.wait(), 1)
     assert sent[0]["status"] == 422
+
+
+class HeldSleep:
+    """A sleep that lasts until its request is cancelled."""
+
+    def __init__(self):
+        self.began = asyncio.Event()
+
+    async def __call__(self, seconds):
+        self.began.set()
+        await asyncio.Event().wait()
+
+
+class ThenHanging(Hanging):
+    """A 503 first, and then a call that never answers."""
+
+    async def __call__(self, req):
+        if not self.calls:
+            self.calls += 1
+            return response(503, b"{}")
+        return await super().__call__(req)
+
+
+@pytest.mark.anyio
+async def test_each_request_has_its_own_attempts(pg_db, monkeypatch):
+    mock = Replay(
+        lambda: response(503, b"{}"),
+        response,
+        lambda: response(502, b"{}"),
+        response,
+    )
+    body, _, _ = accepted_request()
+    async with prepared(
+        pg_db, monkeypatch, mock, sleep=Waits(), rand=lambda: 0.0
+    ) as (app, token):
+        async with served(app, grace=1) as server:
+            statuses = []
+            for _ in range(2):
+                reader, writer = await open_raw(server.port, token, len(body), body)
+                statuses.append((await read_answer(reader))[0])
+                await hang_up(writer)
+            found = await stored_rows(pg_db, 2)
+    attempts = [(await record_detail(pg_db, row[0]))[1] for row in found]
+    assert statuses == [200, 200]
+    assert attempts == [
+        [(503, "upstream status 503"), (200, None)],
+        [(502, "upstream status 502"), (200, None)],
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_app_hands_its_sleep_jitter_and_clock_to_the_retries(
+    pg_db, monkeypatch
+):
+    now = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+    dated = {"retry-after": "Thu, 24 Dec 2026 12:00:10 GMT"}
+    mock = Replay(
+        lambda: response(503, b"{}", headers=dated),
+        lambda: response(503, b"{}"),
+        response,
+    )
+    waits = Waits()
+    body, _, _ = accepted_request()
+    async with prepared(
+        pg_db, monkeypatch, mock, sleep=waits, rand=lambda: 0.0, clock=lambda: now
+    ) as (app, token):
+        async with served(app, grace=1) as server:
+            reader, writer = await open_raw(server.port, token, len(body), body)
+            status, _, _ = await read_answer(reader)
+            await hang_up(writer)
+    assert (status, waits) == (200, [10, 1])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["caller", "stop"])
+@pytest.mark.parametrize("during", ["wait", "attempt"])
+async def test_a_retrying_request_cut_off_keeps_its_attempts(
+    pg_db, monkeypatch, how, during
+):
+    if during == "wait":
+        sleep, mock = HeldSleep(), Replay(lambda: response(503, b"{}"))
+        reached = sleep.began
+    else:
+        sleep, mock = Waits(), ThenHanging()
+        reached = mock.started
+    body, _, _ = accepted_request()
+    async with prepared(
+        pg_db, monkeypatch, mock, sleep=sleep, rand=lambda: 0.0
+    ) as (app, token):
+        async with served(app, grace=1) as server:
+            _, writer = await open_raw(server.port, token, len(body), body)
+            await settled(reached)
+            if how == "stop":
+                await stop(server)
+            await hang_up(writer)
+            found = await stored_rows(pg_db, 1)
+    outcome, error = {
+        "caller": ("abandoned", "caller disconnected"),
+        "stop": ("error", "server stopping"),
+    }[how]
+    cut = [(None, error)] if during == "attempt" else []
+    assert len(found) == 1
+    assert (found[0][2], found[0][7]) == (outcome, error)
+    _, attempts = await record_detail(pg_db, found[0][0])
+    assert attempts == [(503, "upstream status 503"), *cut]
+    assert all(0 <= seconds < 5 for _, seconds in await attempt_times(pg_db, found[0][0]))

@@ -1,11 +1,11 @@
-"""ASGI app for one authenticated, recorded request attempt."""
+"""ASGI app for one authenticated, recorded request."""
 
 import asyncio
 import json
 import os
+import random
 import re
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -130,7 +130,9 @@ async def _respond(send, record, record_id, result):
     )
 
 
-def make_app(settings, client):
+def make_app(
+    settings, client, *, sleep=asyncio.sleep, rand=random.random, clock=upstream.utcnow
+):
     abandoned = 0
     requests = set()
     writes = set()
@@ -326,10 +328,18 @@ def make_app(settings, client):
                     caller, "refused", received_at, refusal=result.record_text()
                 )
             else:
-                started_at = datetime.now(timezone.utc)
-                start = time.monotonic()
+                progress = upstream.Progress()
                 forward = asyncio.create_task(
-                    upstream.forward(client, settings.key, sent, result.questions)
+                    upstream.forward(
+                        client,
+                        settings.key,
+                        sent,
+                        result.questions,
+                        sleep=sleep,
+                        rand=rand,
+                        clock=clock,
+                        progress=progress,
+                    )
                 )
                 await asyncio.wait(
                     {forward, watch}, return_when=asyncio.FIRST_COMPLETED
@@ -349,14 +359,7 @@ def make_app(settings, client):
                         model_sent=pin.MODEL,
                         replacements=replacements,
                         error="caller disconnected",
-                        attempts=(
-                            decisions.Attempt(
-                                started_at,
-                                time.monotonic() - start,
-                                None,
-                                "caller disconnected",
-                            ),
-                        ),
+                        attempts=progress.attempts("caller disconnected"),
                     )
                     write = spawn(record)
                     await asyncio.shield(write)
@@ -406,14 +409,7 @@ def make_app(settings, client):
                         model_sent=pin.MODEL,
                         replacements=replacements,
                         error="server stopping",
-                        attempts=(
-                            decisions.Attempt(
-                                started_at,
-                                time.monotonic() - start,
-                                None,
-                                "server stopping",
-                            ),
-                        ),
+                        attempts=progress.attempts("server stopping"),
                     )
                 write = spawn(record)
             record_id = await asyncio.shield(write)

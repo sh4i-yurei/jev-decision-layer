@@ -1,12 +1,13 @@
-"""One-attempt upstream forwarding and record contracts."""
+"""Upstream forwarding, retry and record contracts."""
 
 import asyncio
 import gzip
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -14,7 +15,13 @@ import httpx
 import pytest
 
 from conftest import role_conn
-from jev_decision_layer.upstream import forward, make_client
+from jev_decision_layer.upstream import (
+    REPLY_LIMIT,
+    Progress,
+    forward,
+    make_client,
+    retry_class,
+)
 from jev_decision_layer import answers, decisions, pin, wire
 from jev_decision_layer.questions import QuestionSet
 from jev_decision_layer.schema import migrate
@@ -46,11 +53,35 @@ def response(status=200, body=GOOD, headers=None, stream=None):
     )
 
 
-async def run(handler, *, key=KEY):
+class Waits(list):
+    """A sleep that returns at once, and stops a loop that would never end."""
+
+    async def __call__(self, seconds):
+        self.append(seconds)
+        assert len(self) < 1200, "the loop never ends"
+
+
+class Replay:
+    """A mock upstream that gives each item once, then the last one for ever."""
+
+    def __init__(self, *items):
+        self.items = items
+        self.calls = 0
+
+    async def __call__(self, request):
+        item = self.items[min(self.calls, len(self.items) - 1)]
+        self.calls += 1
+        if isinstance(item, Exception):
+            raise item
+        return item()
+
+
+async def run(handler, *, key=KEY, **options):
     questions = router_set()
     body = wire.body_for({"diff": "sample"}, questions)
     async with make_client(transport=httpx.MockTransport(handler)) as client:
-        return await forward(client, key, body, questions), body
+        options.setdefault("sleep", Waits())
+        return await forward(client, key, body, questions, **options), body
 
 
 @pytest.mark.anyio
@@ -186,7 +217,7 @@ async def test_nonanswer_status_does_not_keep_usage_or_retire_model(
         (500, b"", {"content-encoding": "gzip"}),
     ],
 )
-async def test_other_statuses_do_not_retry_or_follow(status, body, headers):
+async def test_other_statuses_end_in_error_and_are_not_followed(status, body, headers):
     calls = []
 
     def handler(request):
@@ -200,7 +231,7 @@ async def test_other_statuses_do_not_retry_or_follow(status, body, headers):
         body.decode(),
     )
     assert result.attempts[0].status == status
-    assert len(calls) == 1
+    assert len(calls) == (5 if status == 500 else 1)
     assert KEY not in repr(result)
     assert KEY not in repr(
         result.to_record(
@@ -306,17 +337,9 @@ class Chunks(httpx.AsyncByteStream):
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout])
 async def test_network_error(failure):
-    def handler(request):
-        raise failure("boom")
-
-    result, body = await run(handler)
+    result, body = await run(Replay(failure("boom"), lambda: response(422, REFUSED)))
     error = "upstream " + failure.__name__
-    assert (result.outcome, result.error, result.raw_reply, result.request_id) == (
-        "error",
-        error,
-        None,
-        None,
-    )
+    assert (result.outcome, result.error) == ("error", "upstream status 422")
     assert (result.attempts[0].status, result.attempts[0].error) == (None, error)
     assert KEY not in repr(result)
     assert KEY not in repr(
@@ -328,13 +351,14 @@ async def test_network_error(failure):
 
 @pytest.mark.anyio
 async def test_mid_body_failure_keeps_status_and_request_id():
-    result, body = await run(lambda request: response(stream=BrokenStream()))
+    # A request that isn't repeated shows what one broken-off reply leaves.
+    result, body = await run(lambda request: response(401, stream=BrokenStream()))
     assert (result.outcome, result.error, result.raw_reply) == (
         "error",
         "upstream ReadError",
         None,
     )
-    assert (result.request_id, result.attempts[0].status) == (REQUEST_ID, 200)
+    assert (result.request_id, result.attempts[0].status) == (REQUEST_ID, 401)
     assert (result.input_tokens, result.output_tokens, result.cost_usd) == (
         None,
         None,
@@ -427,8 +451,8 @@ async def test_every_forwarded_outcome_is_storable(pg_db):
         ),
         lambda r: response(200, b"{"),
         lambda r: response(200, b"a" * 1048577),
-        lambda r: (_ for _ in ()).throw(httpx.ConnectError("boom")),
-        lambda r: response(stream=BrokenStream()),
+        Replay(httpx.ConnectError("boom"), lambda: response(422, REFUSED)),
+        Replay(lambda: response(stream=BrokenStream()), response),
     ]
     async with await role_conn(pg_db, "jev_runtime") as conn:
         for handler in cases:
@@ -477,9 +501,283 @@ async def test_every_forwarded_outcome_is_storable(pg_db):
                     },
                 }
             cursor = await conn.execute(
-                "select status,error from attempts where record_id=%s", (record_id,)
+                "select status,error from attempts where record_id=%s order by n",
+                (record_id,),
             )
-            assert await cursor.fetchone() == (
-                result.attempts[0].status,
-                result.attempts[0].error,
-            )
+            assert await cursor.fetchall() == [
+                (attempt.status, attempt.error) for attempt in result.attempts
+            ]
+
+
+NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def reply(code, body=b"{}", headers=None):
+    return lambda: response(code, body, headers=headers)
+
+
+def http_date(seconds):
+    return format_datetime(NOW + timedelta(seconds=seconds), usegmt=True)
+
+
+async def retried(*items, rand=0.0, **options):
+    """The result, each attempt's status and error, and the waits between them."""
+    waits = Waits()
+    options = {"rand": lambda: rand, "clock": lambda: NOW, "sleep": waits} | options
+    result, _ = await run(Replay(*items), **options)
+    return result, [(a.status, a.error) for a in result.attempts], waits
+
+
+@pytest.mark.anyio
+async def test_a_503_then_an_answer():
+    result, attempts, waits = await retried(reply(503), response)
+    assert (result.outcome, attempts, waits) == (
+        "answered",
+        [(503, "upstream status 503"), (200, None)],
+        [0.5],
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("headers", "wait"),
+    [
+        pytest.param({"retry-after-ms": "1500", "retry-after": "9"}, 1.5, id="both"),
+        pytest.param({"retry-after-ms": "2500.5"}, 2.5005, id="decimal-ms"),
+        pytest.param({"retry-after": "7"}, 7, id="seconds"),
+        pytest.param({"retry-after": "7.5"}, 0.5, id="decimal-seconds"),
+        pytest.param({"retry-after": http_date(10)}, 10, id="date"),
+        pytest.param({"retry-after": "soon"}, 0.5, id="word"),
+        pytest.param({"retry-after-ms": "-5"}, 0.5, id="negative"),
+        pytest.param({"retry-after-ms": "nan"}, 0.5, id="nan"),
+        pytest.param({"retry-after-ms": "inf"}, 0.5, id="inf"),
+        pytest.param({"retry-after-ms": "1e3"}, 0.5, id="exponent"),
+        pytest.param({"retry-after": "3600"}, 60, id="hour"),
+        pytest.param({"retry-after": "9" * 5000}, 60, id="nines"),
+        pytest.param({"retry-after": http_date(3600)}, 60, id="far-date"),
+        pytest.param({"retry-after": http_date(-10)}, 0.5, id="past"),
+        pytest.param({"retry-after": "0"}, 0.5, id="zero"),
+        pytest.param({"retry-after-ms": "0"}, 0.5, id="zero-ms"),
+        pytest.param({"retry-after": http_date(10)[:-4]}, 0.5, id="no-zone"),
+        pytest.param({"retry-after": http_date(10)[:-3] + "-0000"}, 0.5, id="minus-zone"),
+        pytest.param({"retry-after": "Thu, 24 Dec 99999 12:00:10 GMT"}, 0.5, id="year"),
+        pytest.param({"retry-after": "\u00b2".encode()}, 0.5, id="superscript"),
+        pytest.param({"retry-after-ms": "\u00b2".encode()}, 0.5, id="superscript-ms"),
+        pytest.param({"retry-after": ""}, 0.5, id="empty"),
+        pytest.param({"retry-after-ms": "soon", "retry-after": "7"}, 7, id="fallback"),
+    ],
+)
+async def test_a_sent_wait(headers, wait):
+    result, _, waits = await retried(reply(429, headers=headers), response)
+    assert (result.outcome, waits) == ("answered", [wait])
+
+
+@pytest.mark.anyio
+async def test_a_short_sent_wait_never_shortens_ours():
+    item = reply(503, headers={"retry-after": "1"})
+    _, _, waits = await retried(item, item, item, response)
+    assert waits == [1, 1, 2]
+
+
+@pytest.mark.anyio
+async def test_limited_failures_use_a_sent_wait_too():
+    _, attempts, waits = await retried(reply(500, headers={"retry-after": "7"}))
+    assert (len(attempts), waits) == (5, [7, 7, 7, 8])
+
+
+@pytest.mark.anyio
+async def test_the_default_clock_reads_a_date():
+    ahead = datetime.now(timezone.utc) + timedelta(seconds=30)
+    sent = {"retry-after": format_datetime(ahead, usegmt=True)}
+    waits = Waits()
+    await run(Replay(reply(429, headers=sent), response), sleep=waits)
+    assert [25 < wait <= 30 for wait in waits] == [True]
+
+
+@pytest.mark.anyio
+async def test_the_classes_count_apart():
+    codes = [500, 503, 500, 503, 500, 500, 500]
+    result, attempts, waits = await retried(*(reply(code) for code in codes))
+    assert [code for code, _ in attempts] == codes
+    assert (result.error, waits) == ("upstream status 500", [1, 0.5, 2, 1, 4, 8])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("rand", [0.0, 0.999])
+async def test_the_doubling_stops_at_60(rand):
+    result, _, waits = await retried(*[reply(503)] * 11, response, rand=rand)
+    bases = [1, 2, 4, 8, 16, 32] + [60] * 5
+    assert result.outcome == "answered"
+    assert waits == pytest.approx([base * (0.5 + rand / 2) for base in bases])
+
+
+@pytest.mark.anyio
+async def test_the_doubling_never_overflows():
+    result, attempts, waits = await retried(*[reply(503)] * 1100, response)
+    assert (result.outcome, len(attempts), waits[-1:]) == ("answered", 1101, [30])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [429, 503, 529])
+async def test_unlimited_statuses(code):
+    result, attempts, _ = await retried(*[reply(code)] * 6, response)
+    assert (result.outcome, len(attempts)) == ("answered", 7)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [408, 500, 502, 504])
+async def test_limited_statuses_end_after_five_attempts(code):
+    result, attempts, waits = await retried(reply(code))
+    assert (result.outcome, result.error) == ("error", f"upstream status {code}")
+    assert (len(attempts), waits) == (5, [1, 2, 4, 8])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ConnectTimeout",
+        "ReadTimeout",
+        "WriteTimeout",
+        "PoolTimeout",
+        "ConnectError",
+        "ReadError",
+        "WriteError",
+        "CloseError",
+        "RemoteProtocolError",
+    ],
+)
+async def test_unlimited_exceptions(name):
+    failures = [getattr(httpx, name)("x")] * 6
+    result, attempts, waits = await retried(*failures, response)
+    assert (result.outcome, len(attempts)) == ("answered", 7)
+    assert (attempts[0], waits) == ((None, f"upstream {name}"), [0.5, 1, 2, 4, 8, 16])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [400, 401, 422, 404, 302])
+async def test_a_broken_off_final_status_is_final(code):
+    broken = lambda: response(code, stream=BrokenStream())
+    _, attempts, _ = await retried(broken, response)
+    assert attempts == [(code, "upstream ReadError")]
+
+
+@pytest.mark.anyio
+async def test_a_broken_off_500_is_limited():
+    broken = lambda: response(500, stream=BrokenStream())
+    _, attempts, waits = await retried(broken)
+    assert (attempts, waits) == ([(500, "upstream ReadError")] * 5, [1, 2, 4, 8])
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(199, "final"), (200, "unlimited"), (299, "unlimited"), (300, "final")],
+)
+def test_the_exception_decides_only_under_a_success_status(status, kind):
+    assert retry_class(status, httpx.ReadError("x")) == kind
+
+
+@pytest.mark.anyio
+async def test_the_connection_is_given_back_before_the_wait():
+    events = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{}"
+
+        async def aclose(self):
+            events.append("closed")
+
+    async def sleep(seconds):
+        events.append("wait")
+
+    await run(Replay(lambda: response(503, stream=Stream()), response), sleep=sleep)
+    assert events == ["closed", "wait"]
+
+
+@pytest.mark.anyio
+async def test_each_attempt_has_its_own_times():
+    async def sleep(seconds):
+        await asyncio.sleep(0.6)
+
+    result, _ = await run(Replay(reply(503), reply(503), response), sleep=sleep)
+    starts = [a.started_at for a in result.attempts]
+    gaps = [(b - a).total_seconds() for a, b in zip(starts, starts[1:])]
+    assert (len(starts), [gap >= 0.55 for gap in gaps]) == (3, [True, True])
+    assert all(a.seconds < 0.5 for a in result.attempts)
+
+
+def test_a_running_attempt_is_read_with_the_given_error():
+    progress = Progress()
+    assert progress.attempts("cut") == ()
+    started_at = datetime.now(timezone.utc)
+    progress.running = (started_at, time.monotonic() - 2)
+    (cut,) = progress.attempts("cut")
+    assert (cut.started_at, cut.status, cut.error) == (started_at, None, "cut")
+    assert 2 <= cut.seconds < 3
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param(reply(400, UNKNOWN), id="retired"),
+        pytest.param(reply(400), id="400"),
+        pytest.param(reply(401), id="401"),
+        pytest.param(reply(422, REFUSED), id="422"),
+        pytest.param(reply(200), id="check"),
+        pytest.param(reply(200, b"x" * (REPLY_LIMIT + 1)), id="big"),
+        pytest.param(reply(200, GOOD, {"content-encoding": "gzip"}), id="gzip"),
+        pytest.param(httpx.LocalProtocolError("bad"), id="protocol"),
+        pytest.param(httpx.UnsupportedProtocol("bad"), id="scheme"),
+        pytest.param(httpx.ProxyError("bad"), id="proxy"),
+        pytest.param(httpx.DecodingError("bad"), id="decoding"),
+        pytest.param(httpx.TooManyRedirects("bad"), id="redirects"),
+    ],
+)
+async def test_final_failures_are_not_retried(item):
+    result, attempts, waits = await retried(item)
+    assert result.outcome != "answered"
+    assert (len(attempts), waits) == (1, [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", [httpx.ProxyError, httpx.LocalProtocolError])
+async def test_a_failure_with_no_reply_has_no_request_id_or_reply(failure):
+    result, _, _ = await retried(failure("bad"))
+    assert (result.request_id, result.raw_reply) == (None, None)
+
+
+@pytest.mark.anyio
+async def test_an_oversized_500_is_retried():
+    _, attempts, _ = await retried(reply(500, b"x" * (REPLY_LIMIT + 1)))
+    assert len(attempts) == 5
+
+
+@pytest.mark.anyio
+async def test_lost_connections_are_retried():
+    result, attempts, _ = await retried(
+        httpx.ConnectError("a"),
+        httpx.ReadTimeout("b"),
+        httpx.RemoteProtocolError("c"),
+        response,
+    )
+    assert (result.outcome, attempts) == (
+        "answered",
+        [
+            (None, "upstream ConnectError"),
+            (None, "upstream ReadTimeout"),
+            (None, "upstream RemoteProtocolError"),
+            (200, None),
+        ],
+    )
+
+
+@pytest.mark.anyio
+async def test_a_broken_off_200_is_retried():
+    broken = lambda: response(stream=BrokenStream())
+    result, attempts, _ = await retried(broken, response)
+    assert (result.outcome, attempts) == (
+        "answered",
+        [(200, "upstream ReadError"), (200, None)],
+    )
