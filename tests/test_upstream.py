@@ -790,3 +790,52 @@ async def test_deadline_a_timeout_that_is_not_the_deadlines_is_not_taken_for_it(
 
     with pytest.raises(TimeoutError, match="not the limit"):
         await run(handler, deadline_at=time.monotonic() + 30)
+
+
+@pytest.mark.anyio
+async def test_deadline_a_cancelled_read_error_ends_the_attempt():
+    calls = []
+    waits = Waits()
+    now = time.monotonic()
+
+    async def handler(request):
+        calls.append(request)
+        assert len(calls) == 1
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise httpx.ReadError("connection closed at deadline")
+
+    result, _ = await asyncio.wait_for(
+        run(
+            handler,
+            deadline_at=now + 1,
+            monotonic=lambda: now,
+            sleep=waits,
+            rand=lambda: 0,
+        ),
+        4,
+    )
+    assert (result.outcome, result.error) == ("timed_out", "deadline")
+    assert [(attempt.status, attempt.error) for attempt in result.attempts] == [
+        (None, "deadline")
+    ]
+    assert len(calls) == 1
+    assert waits == []
+
+
+@pytest.mark.anyio
+async def test_deadline_a_lost_connection_without_reply_has_no_close_error(capsys):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ConnectError("lost connection")
+
+    result, _ = await run(handler, deadline_at=time.monotonic() + 1, rand=lambda: 0)
+    assert (result.outcome, result.error) == ("timed_out", "deadline")
+    assert [(attempt.status, attempt.error) for attempt in result.attempts] == [
+        (None, "upstream ConnectError")
+    ]
+    assert len(calls) == 1
+    assert capsys.readouterr().err == ""

@@ -104,8 +104,10 @@ Limits to know when running the server:
   TypeSafe bills an attempt that timed out or broke off is unverified.
 - The record is written when the request ends, so a killed server loses a request that was still
   retrying.
-- During an outage `jev-gate` gives up at its own deadline, so its requests are recorded as
-  `abandoned` rather than `error`.
+- During an outage `jev-gate` asks the server to stop two seconds before the gate's own
+  deadline, so its requests are normally recorded as `timed_out`. With a gate deadline of
+  1 or 2 seconds, or if a slow database uses up that margin, the gate may leave first and
+  the request is recorded as `abandoned`.
 
 ### The caller's deadline
 

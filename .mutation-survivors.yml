@@ -166,6 +166,28 @@
   reason: Python resolves UTF-8 and utf-8 to the same codec, so raw_reply text is identical.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_120
   reason: HTTPX response headers are case-insensitive; either Content-Encoding spelling reads the same value.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_177
+  reason: After a cut the attempt has final retry class, so forward never reads its returned headers; the recorded status, reply and error are unchanged.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_28
+  reason: The initial cut flag is read only for truth, so None and False both mean the attempt was not cut.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_229
+  reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_230
+  reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
+- mutant: jev_decision_layer.upstream.x__signal__mutmut_18
+  reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
+- mutant: jev_decision_layer.upstream.x__signal__mutmut_19
+  reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_11
+  reason: An empty string is false like None at result or Forwarded, and every later attempt replaces the initial result.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_16
+  reason: Python's float parser returns the same positive infinity for INF and inf, so the no-deadline path has the same time left.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_21
+  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_33
+  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
+- mutant: jev_decision_layer.upstream.x_forward__mutmut_34
+  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_3
   reason: HTTPX 0.29.0 treats trust_env=None like False; the no-proxy behavior is unchanged.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_6
@@ -198,6 +220,10 @@
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
 - mutant: jev_decision_layer.server.x__respond__mutmut_55
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
+- mutant: jev_decision_layer.server.xǁOutageǁ__init____mutmut_3
+  reason: Since starts as None, so report returns ok without reading refused; note sets refused together with since before it is read for a later failure.
+- mutant: jev_decision_layer.server.xǁOutageǁ__init____mutmut_4
+  reason: Since starts as None, so report returns ok without reading refused; note sets refused together with since before it is read for a later failure.
 - mutant: jev_decision_layer.intake.x__can_encode__mutmut_4
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
 - mutant: jev_decision_layer.server.x__json__mutmut_3

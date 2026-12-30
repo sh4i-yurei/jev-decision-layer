@@ -2483,6 +2483,21 @@ async def test_deadline_5_no_header_no_504(pg_db, monkeypatch):
     assert len(calls) == 11
 
 
+@pytest.mark.anyio
+async def test_deadline_5_timeout_response_names_its_record(pg_db, monkeypatch):
+    t = Time()
+    async with timed(pg_db, monkeypatch, answers_with(503), t) as (server, token):
+        reader, writer = await open_with(server, token, request(), [(DEADLINE, "1")])
+        try:
+            status, headers, body = await read_answer(reader)
+        finally:
+            await hang_up(writer)
+    row, _ = await newest(pg_db)
+    assert status == 504
+    assert json.loads(body) == {"error": TOO_LONG, "record_id": row[0]}
+    assert headers["x-jev-record-id"] == str(row[0])
+
+
 class Upstream:
     """A mock upstream that answers as `status` says until told otherwise."""
 
@@ -2532,6 +2547,15 @@ async def test_deadline_6_the_outage_shows_after_15_minutes(pg_db, monkeypatch):
         t.now = 35 * 60
         assert await said() == failing(0)
         assert await at(36, 200) == "ok"
+
+
+@pytest.mark.anyio
+async def test_deadline_6_outage_time_is_utc_in_another_local_zone(pg_db, monkeypatch):
+    with local_zone("Pacific/Kiritimati"):
+        async with outage(pg_db, monkeypatch) as (at, said, _):
+            for minutes in (0, 5, 10):
+                assert await at(minutes) == "ok"
+            assert await at(15) == "failing since 2026-12-30T17:00:00+00:00"
 
 
 @pytest.mark.anyio
