@@ -2446,6 +2446,8 @@ async def test_deadline_4_a_wait_needs_half_a_second_left(
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
         status, _ = await call(server, token, "2")
     assert (status, len(calls)) == ((200, 2) if sent == 2 else (504, 1))
+    # The wait that would leave too little is never slept.
+    assert t.waits == ([0.5] if sent == 2 else [])
 
 
 @pytest.mark.anyio
@@ -2865,15 +2867,17 @@ async def test_deadline_8_a_caller_leaving_as_the_deadline_fires(
 ):
     held_scans(monkeypatch)
     messages = hang_up_messages(where, request())
+    t = Time()
 
     async def receive():
         message = messages.pop(0)
         if message["type"] == "http.disconnect":
             # Blocking the loop makes the deadline and this message ready together.
             time.sleep(1.2)
+            t.now += 1.2
         return message
 
-    async with prepared(pg_db, monkeypatch, Seen(), **Time().options()) as (app, token):
+    async with prepared(pg_db, monkeypatch, Seen(), **t.options()) as (app, token):
         running_, sent = driven(app, token, b"1", receive)
         await asyncio.wait_for(running_, 10)
     (row,) = await rows(pg_db)
