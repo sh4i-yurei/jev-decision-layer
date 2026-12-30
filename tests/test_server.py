@@ -2937,3 +2937,33 @@ async def test_deadline_11_the_real_gate_hears_the_server(pg_db, monkeypatch):
         "jev-gate: Jev unavailable, retry later\n",
     )
     assert row[2] == "timed_out"
+
+
+@pytest.mark.anyio
+async def test_deadline_8_a_caller_leaving_as_the_loop_gives_up(pg_db, monkeypatch):
+    t, gone, sent = Time(), asyncio.Event(), []
+    first = [{"type": "http.request", "body": request(), "more_body": False}]
+
+    async def receive():
+        if first:
+            return first.pop()
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    def handler(req):
+        # The caller leaves in the step in which too little time is left to try again.
+        gone.set()
+        t.now += 0.8
+        return response(503, b"{}")
+
+    async with prepared(pg_db, monkeypatch, handler, **t.options()) as (app, token):
+        scope = post_scope(token)
+        scope["headers"].append((DEADLINE.encode(), b"1"))
+
+        async def send(message):
+            sent.append(message)
+
+        await asyncio.wait_for(app(scope, receive, send), 10)
+    row, attempts = await newest(pg_db)
+    assert (row[2], row[7], sent) == ("abandoned", "caller disconnected", [])
+    assert attempts == [(503, "upstream status 503")]

@@ -140,6 +140,9 @@ Known limits of the deadline and the health check:
 - A deadline that passes while the server is shutting down, before the request is stopped,
   answers 504.
 - An outage that only callers with deadlines meet, less often than every 5 minutes, never shows.
+  A caller without a deadline retries at least every 90 seconds or so, and does show it. A
+  refused key, spent credit or a retired model does show, at the first refused call 15 minutes
+  or more after the first one.
 - A TypeSafe that hangs shows only through attempts that run for 5 seconds. A gate setting of 7
   or less never gives one that long.
 - A restart forgets the streak, so a continuing outage shows again 15 minutes later.

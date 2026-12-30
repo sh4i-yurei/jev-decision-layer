@@ -445,7 +445,10 @@ def make_app(
                 await asyncio.wait(
                     {forward, watch}, return_when=asyncio.FIRST_COMPLETED
                 )
-                if not forward.done():
+                # A caller that left wins over the loop giving up in the same moment.
+                if not forward.done() or (
+                    watch.done() and forward.result().outcome == "timed_out"
+                ):
                     left = True
                     forward.cancel()
                     await asyncio.wait([forward])
