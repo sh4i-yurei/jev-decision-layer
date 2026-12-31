@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from decimal import Decimal
 
@@ -9,7 +10,7 @@ import httpx
 import pytest
 
 from conftest import role_conn
-from jev_decision_layer import callers, decisions, scan, server, wire
+from jev_decision_layer import callers, decisions, limits, scan, server, wire
 from jev_decision_layer.questions import QuestionSet
 from test_intake import ROUTER, request
 from test_server import (
@@ -133,6 +134,17 @@ async def answer(opened, seconds=10):
     finally:
         writer.close()
     return status, json.loads(body)
+
+
+async def named(opened):
+    """The status, the record id its header names, and the body."""
+    reader, writer = opened
+    try:
+        async with asyncio.timeout(10):
+            status, headers, body = await read_answer(reader)
+    finally:
+        writer.close()
+    return status, int(headers["x-jev-record-id"]), json.loads(body)
 
 
 async def status(opened, seconds=10):
@@ -281,19 +293,23 @@ async def test_a_deadline_passes_in_the_queue(pg_db, monkeypatch):
         assert (await a.ask("after"))[0] == 200
 
 
-async def test_too_little_time_after_the_spend_read_sends_nothing(pg_db, monkeypatch):
+@pytest.mark.parametrize("used,got,sent", [(29.5, 200, 1), (29.6, 504, 0)])
+async def test_half_a_second_must_be_left_after_the_spend_read(
+    pg_db, monkeypatch, used, got, sent
+):
     t, original = Time(), decisions.spent_today
 
     async def read(conn):
-        t.now += 29.6
+        t.now += used
         return await original(conn)
 
     monkeypatch.setattr(decisions, "spent_today", read)
     mock = Replay(response)
     async with app(pg_db, monkeypatch, mock, t) as a:
-        assert (await a.ask(deadline=30))[0] == 504
+        assert (await a.ask(deadline=30))[0] == got
         row, attempts = await newest(pg_db)
-    assert (row[2], attempts, mock.calls) == ("timed_out", [], 0)
+    outcome = "answered" if sent else "timed_out"
+    assert (row[2], len(attempts), mock.calls) == (outcome, sent, sent)
 
 
 async def test_a_deadline_that_has_no_room_comes_before_the_cap(pg_db, monkeypatch):
@@ -332,9 +348,9 @@ async def test_a_request_over_the_cap_is_refused(pg_db, monkeypatch):
     mock = Replay(response)
     async with app(pg_db, monkeypatch, mock) as a:
         await preset_spend(pg_db, "4.99999")
-        got = await a.ask()
+        got = await named(await a.open())
         row, attempts = await newest(pg_db)
-    assert got == (402, {"error": "spend cap", "record_id": row[0]})
+    assert got == (402, row[0], {"error": "spend cap", "record_id": row[0]})
     assert (row[2], row[7], row[8], attempts) == ("spend_cap", "spend cap", None, [])
     assert (mock.calls, await day_spend(pg_db)) == (0, Decimal("4.99999"))
 
@@ -416,9 +432,9 @@ async def test_a_failed_spend_read_sends_nothing(pg_db, monkeypatch, capsys):
     monkeypatch.setattr(decisions, "spent_today", broken)
     mock = Replay(response)
     async with app(pg_db, monkeypatch, mock) as a:
-        got = await a.ask()
+        got = await named(await a.open())
         row, attempts = await newest(pg_db)
-    assert got == (503, {"error": "spend read", "record_id": row[0]})
+    assert got == (503, row[0], {"error": "spend read", "record_id": row[0]})
     assert (row[2], row[7], attempts, mock.calls) == ("error", "spend read", [], 0)
     said = capsys.readouterr().err
     assert "jev: spend read failed: RuntimeError\n" in said
@@ -640,3 +656,25 @@ async def test_the_health_check_clears_when_an_attempt_is_let_through(
         assert (await a.health())["spend"] == "cap reached"
         assert (await a.ask(size=1200))[0] == 200
         assert (await a.health())["spend"] == "ok"
+
+
+async def test_the_day_is_the_utc_day_whatever_the_machines_zone(pg_db, monkeypatch):
+    t = Time()
+    try:
+        # Six hours east of UTC, where midnight falls an hour after the fixture's clock.
+        monkeypatch.setenv("TZ", "UTC-6")
+        time.tzset()
+        async with app(pg_db, monkeypatch, Replay(response), t) as a:
+            await preset_spend(pg_db, "5.00")
+            assert (await a.ask())[0] == 402
+            t.now += 7200
+            assert (await a.health())["spend"] == "cap reached"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_request_that_reserved_nothing_counts_nothing_when_dropped():
+    shared = limits.Limits(4, Decimal(5), None, Time().clock)
+    shared.claim("x" * 1500).dropped()
+    assert shared.unsettled() == 0
