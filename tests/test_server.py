@@ -55,6 +55,7 @@ async def prepared(
     caller_name="tool-one",
     host="jev.test",
     scanner=None,
+    settings=None,
     **options,
 ):
     """The app on a migrated database with one caller, before any server runs it."""
@@ -79,6 +80,7 @@ async def prepared(
                     8470,
                     "127.0.0.1",
                     scanner=scanner or scanner_archive.binary(),
+                    **(settings or {}),
                 ),
                 upstream_client,
                 **options,
@@ -617,7 +619,7 @@ async def test_case_19_health_and_database_failure(pg_db, monkeypatch):
         healthy = await client.get("/healthz", headers={"host": "127.0.0.1:8470"})
         assert (healthy.status_code, healthy.json()) == (
             200,
-            {"status": "ok", "abandoned": 0, "upstream": "ok"},
+            {"status": "ok", "abandoned": 0, "upstream": "ok", "spend": "ok"},
         )
         wrong_method = await client.post("/healthz", headers={"host": "jev.test"})
         assert (wrong_method.status_code, wrong_method.json()) == (
@@ -1089,7 +1091,7 @@ async def test_case_21_caller_leaves_mid_forward(pg_db, monkeypatch):
             await settled(hang.cancelled)
             assert await health(server.port) == (
                 200,
-                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+                {"status": "ok", "abandoned": 1, "upstream": "ok", "spend": "ok"},
             )
     assert len(stored) == 1
     assert stored[0][1:4] == ("tool-one", "abandoned", accepted_body)
@@ -1114,7 +1116,7 @@ async def test_case_22_caller_leaves_mid_body(pg_db, monkeypatch):
             stored = await stored_rows(pg_db, 1)
             assert await health(server.port) == (
                 200,
-                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+                {"status": "ok", "abandoned": 1, "upstream": "ok", "spend": "ok"},
             )
     assert [row[1:4] + row[6:8] for row in stored] == [
         ("tool-one", "abandoned", None, None, "caller disconnected")
@@ -1196,7 +1198,7 @@ async def test_case_23_stop_while_waiting_for_a_cancelled_forward(pg_db, monkeyp
         async with served(app) as again:
             assert await health(again.port) == (
                 200,
-                {"status": "ok", "abandoned": 0, "upstream": "ok"},
+                {"status": "ok", "abandoned": 0, "upstream": "ok", "spend": "ok"},
             )
 
 
@@ -1472,7 +1474,7 @@ async def test_each_hang_up_counts_once_and_logs_no_error(
                 await stored_rows(pg_db, count)
             assert await health(server.port) == (
                 200,
-                {"status": "ok", "abandoned": 2, "upstream": "ok"},
+                {"status": "ok", "abandoned": 2, "upstream": "ok", "spend": "ok"},
             )
     assert [(row[2], row[7]) for row in await rows(pg_db)] == [
         ("abandoned", "caller disconnected")
@@ -1718,7 +1720,7 @@ async def test_scan_case_5_a_caller_who_leaves_stops_the_scan(
             assert not process_running(pid)
             assert await health(server.port) == (
                 200,
-                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+                {"status": "ok", "abandoned": 1, "upstream": "ok", "spend": "ok"},
             )
         finally:
             (tmp_path / "release").touch()

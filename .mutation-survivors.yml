@@ -166,13 +166,13 @@
   reason: Python resolves UTF-8 and utf-8 to the same codec, so raw_reply text is identical.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_120
   reason: HTTPX response headers are case-insensitive; either Content-Encoding spelling reads the same value.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_177
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_185
   reason: After a cut the attempt has final retry class, so forward never reads its returned headers; the recorded status, reply and error are unchanged.
 - mutant: jev_decision_layer.upstream.x__attempt__mutmut_28
   reason: The initial cut flag is read only for truth, so None and False both mean the attempt was not cut.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_229
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_237
   reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
-- mutant: jev_decision_layer.upstream.x__attempt__mutmut_230
+- mutant: jev_decision_layer.upstream.x__attempt__mutmut_238
   reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
 - mutant: jev_decision_layer.upstream.x__signal__mutmut_18
   reason: Outage.note treats every non-None signal except answer and refusal as the same failure; changing this internal failure label leaves the reported streak unchanged.
@@ -183,11 +183,7 @@
 - mutant: jev_decision_layer.upstream.x_forward__mutmut_16
   reason: Python's float parser returns the same positive infinity for INF and inf, so the no-deadline path has the same time left.
 - mutant: jev_decision_layer.upstream.x_forward__mutmut_21
-  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_33
-  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
-- mutant: jev_decision_layer.upstream.x_forward__mutmut_34
-  reason: timed_out replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
+  reason: stopped replaces the fallback Forwarded outcome before returning it, so the fallback's initial outcome is not observable.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_3
   reason: HTTPX 0.29.0 treats trust_env=None like False; the no-proxy behavior is unchanged.
 - mutant: jev_decision_layer.upstream.x_make_client__mutmut_6
@@ -202,7 +198,7 @@
   reason: D13. connect_timeout 11 instead of 10 changes only how long a hung database is waited for; no test can tell 10 from 11 without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_14
   reason: D13. Dropping the timeout argument changes only how long a hung database is waited for when PGCONNECT_TIMEOUT is unset; when it is set the argument is already empty.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_128
+- mutant: jev_decision_layer.server.x_make_app__mutmut_149
   reason: D13. HEALTH_TIMEOUT 5 changes only how long /healthz waits on a hung database; no test can tell it from no limit without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_11
   reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
@@ -214,9 +210,9 @@
   reason: Equivalent. psycopg's AsyncConnection.connect takes conninfo="" by default, so leaving the empty conninfo out connects from the same environment.
 - mutant: jev_decision_layer.server.x__json__mutmut_12
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_165
+- mutant: jev_decision_layer.server.x_make_app__mutmut_188
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_237
+- mutant: jev_decision_layer.server.x_make_app__mutmut_260
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
 - mutant: jev_decision_layer.server.x__respond__mutmut_43
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
@@ -230,21 +226,21 @@
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
 - mutant: jev_decision_layer.server.x__json__mutmut_3
   reason: Equivalent. json.dumps tests ensure_ascii for truth, and None is false like False, so the bytes are the same.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_131
+- mutant: jev_decision_layer.server.x_make_app__mutmut_152
   reason: Equivalent. SQL keywords are case-insensitive, so SELECT 1 and select 1 run the same query.
 - mutant: jev_decision_layer.server.x__number__mutmut_10
   reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT or JEV_GRACE_SECONDS value containing X, and the decimal check refuses any such value before digits is used.
 - mutant: jev_decision_layer.server.x__number__mutmut_21
   reason: Equivalent. A six-digit value with its leading zeros stripped is at least 100000, which both range checks refuse either way, 1 to 65535 for JEV_PORT and 1 to 15 for JEV_GRACE_SECONDS.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_326
+- mutant: jev_decision_layer.server.x_make_app__mutmut_349
   reason: Equivalent on the served path. Stripping X as well as 0 differs only for a content-length holding X, and h11 under uvicorn (D1) refuses any content-length that is not all digits before the app sees it.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_402
+- mutant: jev_decision_layer.server.x_make_app__mutmut_425
   reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_404
+- mutant: jev_decision_layer.server.x_make_app__mutmut_427
   reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_93
+- mutant: jev_decision_layer.server.x_make_app__mutmut_114
   reason: Equivalent. Discarding None leaves each finished request task in the set the drain waits on, and asyncio.wait returns at once for tasks already done, so the drain ends at the same moment and every reply, record and count is the same; only the set's memory grows.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_302
+- mutant: jev_decision_layer.server.x_make_app__mutmut_325
   reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
 - mutant: jev_decision_layer.gate.x__post__mutmut_22
   reason: Passing None instead of False for trust_env has the same proxy behavior in the pinned HTTPX version; the environment-proxy behavior test checks the observable outcome.
@@ -382,11 +378,11 @@
   reason: D7. --no-banner changes only what the scanner writes to stderr, which scrub never reads.
 - mutant: jev_decision_layer.scan.x__in_thread__mutmut_6
   reason: The function runs in the pool without the copy of the caller's context. Neither _prepare nor _finish, nor anything they call, reads a context variable, so scrub returns the same result either way.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_62
+- mutant: jev_decision_layer.server.x_make_app__mutmut_83
   reason: Executor.shutdown only tests whether wait is true, so None and False both return without waiting.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_304
+- mutant: jev_decision_layer.server.x_make_app__mutmut_327
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
-- mutant: jev_decision_layer.server.x_make_app__mutmut_305
+- mutant: jev_decision_layer.server.x_make_app__mutmut_328
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.scan.x_check_scanner__mutmut_15
   reason: hashlib takes a digest name in either case, so SHA256 and sha256 give the same digest.
@@ -400,3 +396,21 @@
   reason: Equivalent. An absent header defaulting to XXXX is as unreadable as an empty one, so Retry-After is read next.
 - mutant: jev_decision_layer.upstream.x__sent_wait__mutmut_24
   reason: Equivalent. An absent header defaulting to XXXX is neither digits nor a date, so it gives no sent wait, as an empty one does.
+- mutant: jev_decision_layer.limits.xǁLimitsǁ__init____mutmut_10
+  reason: Equivalent. The sum is read only when its day is today, and the one place that sets a day sets the sum with it, so the first value is never read.
+- mutant: jev_decision_layer.limits.xǁLimitsǁ__init____mutmut_12
+  reason: Equivalent. The sum is read only when its day is today, and the one place that sets a day sets the sum with it, so the first value is never read.
+- mutant: jev_decision_layer.limits.xǁLimitsǁ__init____mutmut_13
+  reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
+- mutant: jev_decision_layer.limits.xǁLimitsǁ__init____mutmut_14
+  reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
+- mutant: jev_decision_layer.limits.xǁLimitsǁadmit__mutmut_15
+  reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_55
+  reason: Equivalent. The first value of record_id is read only when the write task is cancelled before it returns, which happens only as the process ends.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_662
+  reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_664
+  reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
+- mutant: jev_decision_layer.server.x_make_app__mutmut_676
+  reason: Equivalent. The request has awaited its record's write by then, so dropping its claim as well counts nothing; without a claim the request has already failed with a fault, and a second error changes neither its answer nor any record.
