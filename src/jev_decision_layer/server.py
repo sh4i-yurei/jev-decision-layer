@@ -518,32 +518,30 @@ def make_app(
 
             if record is None and sent is not None and not checked.fresh:
                 scanned_request = (caller, received_at, result, sent, replacements)
-                if deadline_at is not None and monotonic() >= deadline_at:
-                    record = _not_sent("timed_out", "deadline", *scanned_request)
-                else:
-                    key = decisions.reuse_key(sent, pin.MODEL, result.questions.version)
-                    lookup = asyncio.create_task(read_reusable(key))
-                    until = asyncio.get_running_loop().time() + limits.READ_LIMIT
-                    deadline_until = _loop_time(deadline_at, monotonic)
-                    if deadline_until is not None:
-                        until = min(until, deadline_until)
-                    await _first({lookup, watch}, until)
-                    timed_out = not lookup.done()
-                    lookup.cancel()
-                    await asyncio.wait([lookup])
-                    if watch.done():
-                        left = True
-                        abandoned += 1
-                        record = _not_sent(
-                            "abandoned", "caller disconnected", *scanned_request
-                        )
-                        write = spawn(record)
-                        await asyncio.shield(write)
-                        return
+                key = decisions.reuse_key(sent, pin.MODEL, result.questions.version)
+                lookup = asyncio.create_task(read_reusable(key))
+                until = asyncio.get_running_loop().time() + limits.READ_LIMIT
+                deadline_until = _loop_time(deadline_at, monotonic)
+                if deadline_until is not None:
+                    until = min(until, deadline_until)
+                await _first({lookup, watch}, until)
+                timed_out = not lookup.done()
+                lookup.cancel()
+                await asyncio.wait([lookup])
+                if watch.done():
+                    left = True
+                    abandoned += 1
+                    record = _not_sent(
+                        "abandoned", "caller disconnected", *scanned_request
+                    )
+                    write = spawn(record)
+                    await asyncio.shield(write)
+                    return
+                # A passed deadline is neither a failed lookup nor a hit: the
+                # forward below ends the request as timed_out and sends nothing.
+                if deadline_at is None or monotonic() < deadline_at:
                     failure = None
-                    if deadline_at is not None and monotonic() >= deadline_at:
-                        record = _not_sent("timed_out", "deadline", *scanned_request)
-                    elif timed_out:
+                    if timed_out:
                         failure = "TimeoutError"
                     elif lookup.exception() is not None:
                         failure = type(lookup.exception()).__name__

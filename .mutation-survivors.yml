@@ -408,9 +408,9 @@
   reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
 - mutant: jev_decision_layer.server.x_make_app__mutmut_59
   reason: Equivalent. The first value of record_id is read only when the write task is cancelled before it returns, which happens only as the process ends.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_817
+- mutant: jev_decision_layer.server.x_make_app__mutmut_794
   reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_819
+- mutant: jev_decision_layer.server.x_make_app__mutmut_796
   reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_831
+- mutant: jev_decision_layer.server.x_make_app__mutmut_808
   reason: Equivalent. The request has awaited its record's write by then, so dropping its claim as well counts nothing; without a claim the request has already failed with a fault, and a second error changes neither its answer nor any record.

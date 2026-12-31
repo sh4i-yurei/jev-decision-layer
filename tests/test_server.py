@@ -1387,8 +1387,20 @@ def test_case_28_grace_setting(monkeypatch):
         assert value not in str(exc.value) if value else True
 
 
+def held_lookup(monkeypatch):
+    """A reuse lookup that never ends; the returned event marks its start."""
+    started = asyncio.Event()
+
+    async def lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", lookup)
+    return started
+
+
 def hang_up_messages(where, body):
-    """The ASGI messages of a caller who leaves mid-body, mid-scan or mid-forward."""
+    """The ASGI messages of a caller who leaves at one of the places it can."""
     if where == "mid-body":
         first = {"type": "http.request", "body": body[:10], "more_body": True}
     else:
@@ -1397,7 +1409,9 @@ def hang_up_messages(where, body):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
+@pytest.mark.parametrize(
+    "where", ["mid-body", "mid-scan", "mid-lookup", "mid-forward"]
+)
 async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     pg_db, monkeypatch, tmp_path, where
 ):
@@ -1410,6 +1424,7 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     incoming = iter(hang_up_messages(where, body))
     hang = Hanging()
     scanner = holding(tmp_path) if where == "mid-scan" else None
+    looking = held_lookup(monkeypatch) if where == "mid-lookup" else None
     sent = []
 
     async def receive():
@@ -1417,6 +1432,8 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
         if message["type"] == "http.disconnect":
             if where == "mid-scan":
                 await scanners_started(tmp_path, 1)
+            elif where == "mid-lookup":
+                await settled(looking)
             elif where == "mid-forward":
                 await settled(hang.started)
         return message
@@ -1449,7 +1466,9 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
+@pytest.mark.parametrize(
+    "where", ["mid-body", "mid-scan", "mid-lookup", "mid-forward"]
+)
 async def test_each_hang_up_counts_once_and_logs_no_error(
     pg_db, monkeypatch, caplog, tmp_path, where
 ):
@@ -1458,16 +1477,21 @@ async def test_each_hang_up_counts_once_and_logs_no_error(
     hang = Hanging()
     body, _, _ = accepted_request()
     scanner = holding(tmp_path) if where == "mid-scan" else None
+    looking = held_lookup(monkeypatch) if where == "mid-lookup" else None
     async with prepared(pg_db, monkeypatch, hang, scanner=scanner) as (app, token):
         async with served(app, grace=1) as server:
             for count in (1, 2):
                 hang.started.clear()
+                if looking:
+                    looking.clear()
                 if where == "mid-body":
                     _, writer = await open_raw(server.port, token, len(body), body[:10])
                 else:
                     _, writer = await open_raw(server.port, token, len(body), body)
                     if where == "mid-scan":
                         await scanners_started(tmp_path, count)
+                    elif where == "mid-lookup":
+                        await settled(looking)
                     else:
                         await settled(hang.started)
                 await hang_up(writer)
@@ -3631,7 +3655,10 @@ async def test_a_cut_lookup_keeps_the_scanned_request(
 
 
 @pytest.mark.anyio
-async def test_an_answer_found_after_the_deadline_is_not_used(pg_db, monkeypatch):
+@pytest.mark.parametrize("taken", [30, 40], ids=["reached", "passed"])
+async def test_an_answer_found_after_the_deadline_is_not_used(
+    pg_db, monkeypatch, taken
+):
     t, seen = Time(), Seen()
     real = decisions.find_reusable
     late = False
@@ -3639,7 +3666,7 @@ async def test_an_answer_found_after_the_deadline_is_not_used(pg_db, monkeypatch
     async def lookup(conn, key):
         found = await real(conn, key)
         if late:
-            t.now += 40
+            t.now += taken
         return found
 
     monkeypatch.setattr(decisions, "find_reusable", lookup)
