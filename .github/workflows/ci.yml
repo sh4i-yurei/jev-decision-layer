@@ -29,3 +29,35 @@ jobs:
       - run: python -m pytest -o faulthandler_timeout=600 image_tests
         env:
           JEV_IMAGE: jev-image-ci
+      # The publish job loads this file, so that what it publishes is what was tested.
+      - run: docker save -o image.tar jev-image-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          retention-days: 7
+          overwrite: true
+  publish:
+    needs: [python, image]
+    # On main the python job's mutation step is skipped, so both results are named.
+    if: ${{ !cancelled() && needs.python.result == 'success' && needs.image.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - run: docker load -i image.tar
+      - run: echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The output goes into a variable first, so the script's exit status is the step's.
+      - run: |
+          line="$(python3 tools/publish_image.py jev-image-ci ghcr.io/sh4i-yurei/jev-decision-layer "$GITHUB_SHA")"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
