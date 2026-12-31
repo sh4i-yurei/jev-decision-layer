@@ -71,7 +71,8 @@ Its environment:
 | Variable | What it is |
 |---|---|
 | `JEV_HOST` | The name callers reach the server by. A request whose `Host` header names anything else is refused. Required. |
-| `TYPESAFE_API_KEY` | The real TypeSafe key, which only the server holds. Required. |
+| `TYPESAFE_API_KEY` | The real TypeSafe key, which only the server holds. Set this or `TYPESAFE_API_KEY_FILE`, but not both. |
+| `TYPESAFE_API_KEY_FILE` | Path to a file holding the TypeSafe key. Set this or `TYPESAFE_API_KEY`, but not both. The server reads it once at start and drops one final newline, if present. |
 | `JEV_PORT` | The port to listen on, 1 to 65535. Default 8470. |
 | `JEV_BIND` | The address to listen on. Default `127.0.0.1`. |
 | `JEV_GRACE_SECONDS` | How long a stop waits for requests in flight before cutting them off, 1 to 15. Default 5. |
@@ -207,8 +208,11 @@ docker run --rm --init --read-only --tmpfs /tmp --env-file migrate.env jev purge
 ```
 
 The env files hold the settings the commands read from their environment, such as `PGHOST`,
-`PGUSER` and, for the server, `JEV_HOST` and `TYPESAFE_API_KEY`. In a container the server also
-needs `JEV_BIND=0.0.0.0` for a published port to reach it.
+`PGUSER` and, for the server, `JEV_HOST`. The server also needs `JEV_BIND=0.0.0.0` for a
+published port to reach it. Give container secrets as files: the container program keeps
+environment variables in its records. Use `TYPESAFE_API_KEY_FILE` for the TypeSafe key and
+`PGPASSFILE` for the database password. libpq ignores a password file that its group or others
+can read.
 
 - **Run it with an init,** `--init`, or `RunInit=true` in a Quadlet file. The image holds none, and
   without one the server doesn't stop as described above. The one-shot commands need it too,

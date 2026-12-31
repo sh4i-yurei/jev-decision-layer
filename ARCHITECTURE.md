@@ -60,8 +60,8 @@ The secret scan has five known limits. It cannot join a token split across array
 - **A record never holds text that wasn't scanned.** A refused record has no body, and neither has
   any record written before the secret scan finished. A refusal is recorded by its reasons alone.
 - **Secrets stay out of the repository and the log.** The TypeSafe key and the database passwords
-  reach the server through its environment at start. The log keeps only the hash of each caller's
-  token, and records that a secret was replaced, never its value.
+  reach the server through its environment, or a file its environment names, at start. The log
+  keeps only the hash of each caller's token, and records that a secret was replaced, never its value.
 - **Tests never call the live API.** They use recorded responses and local stand-ins. A live call
   is a separate, approved step.
 - **Mutation testing runs in CI.** The repository is public, and CI checks mutation on each push.

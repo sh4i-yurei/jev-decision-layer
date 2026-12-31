@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -715,6 +716,103 @@ def test_case_20_key_takes_both_ends_of_printable_ascii(monkeypatch):
     assert Settings.from_env().key == key
 
 
+# Slice 03f: the key from a file.
+
+KEY_FILE = "TYPESAFE_API_KEY_FILE"
+FILE_KEY = "sk-marker-03f-example"
+
+
+@pytest.fixture
+def key_file(monkeypatch, tmp_path):
+    """TYPESAFE_API_KEY_FILE names this path, and no other optional setting is set."""
+    for name in (
+        "TYPESAFE_API_KEY",
+        "JEV_PORT",
+        "JEV_BIND",
+        "JEV_GRACE_SECONDS",
+        "JEV_BETTERLEAKS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JEV_HOST", "jev.test")
+    path = tmp_path / "key"
+    monkeypatch.setenv(KEY_FILE, str(path))
+    return path
+
+
+def settings_refusal():
+    """The setting the error names, and all text it and its chain would show."""
+    from jev_decision_layer.server import Settings, SettingsError
+
+    with pytest.raises(SettingsError) as caught:
+        Settings.from_env()
+    shown = "".join(traceback.format_exception(caught.value))
+    return str(caught.value), shown
+
+
+@pytest.mark.parametrize("text", [FILE_KEY, FILE_KEY + "\n", "!" + FILE_KEY + "~\n"])
+def test_key_file_1_reads_the_key(key_file, text):
+    from jev_decision_layer.server import Settings
+
+    key_file.write_bytes(text.encode())
+    settings = Settings.from_env()
+    assert settings.key == text.removesuffix("\n")
+    assert FILE_KEY not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"\n", id="newline-only"),
+        pytest.param(FILE_KEY.encode() + b"\n\n", id="two-newlines"),
+        pytest.param(FILE_KEY.encode() + b"\r\n", id="crlf"),
+        pytest.param(b" " + FILE_KEY.encode(), id="leading-space"),
+        pytest.param(b"sk-marker 03f", id="inner-space"),
+        pytest.param(b"\xff" + FILE_KEY.encode(), id="not-utf8"),
+        pytest.param("sk-marker-\u00e9".encode(), id="not-ascii"),
+    ],
+)
+def test_key_file_2_refuses_a_bad_file(key_file, data):
+    key_file.write_bytes(data)
+    name, shown = settings_refusal()
+    assert name == KEY_FILE
+    assert "marker" not in shown
+    assert "UnicodeDecodeError" not in shown
+
+
+@pytest.mark.parametrize("kind", ["missing", "folder", "unreadable"])
+def test_key_file_3_refuses_a_file_it_cannot_read(key_file, kind):
+    if kind == "folder":
+        key_file.mkdir()
+    elif kind == "unreadable":
+        key_file.write_text(FILE_KEY)
+        key_file.chmod(0)
+    assert settings_refusal()[0] == KEY_FILE
+
+
+def test_key_file_4_refuses_both(key_file, monkeypatch):
+    key_file.write_text(FILE_KEY)
+    monkeypatch.setenv("TYPESAFE_API_KEY", FILE_KEY)
+    assert settings_refusal()[0] == KEY_FILE
+
+
+def test_key_file_5_an_empty_key_variable_counts_as_unset(key_file, monkeypatch):
+    from jev_decision_layer.server import Settings
+
+    key_file.write_text(FILE_KEY)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "")
+    assert Settings.from_env().key == FILE_KEY
+
+
+def test_key_file_5_an_empty_file_variable_counts_as_unset(key_file, monkeypatch):
+    from jev_decision_layer.server import Settings
+
+    monkeypatch.setenv(KEY_FILE, "")
+    assert settings_refusal()[0] == "TYPESAFE_API_KEY"
+    monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
+    assert Settings.from_env().key == KEY
+
+
 @pytest.mark.anyio
 async def test_lifespan_scope_completes_startup_and_shutdown():
     from jev_decision_layer.server import Settings, make_app
@@ -989,7 +1087,10 @@ async def test_case_21_caller_leaves_mid_forward(pg_db, monkeypatch):
             await hang_up(writer)
             stored = await stored_rows(pg_db, 1)
             await settled(hang.cancelled)
-            assert await health(server.port) == (200, {"status": "ok", "abandoned": 1, "upstream": "ok"})
+            assert await health(server.port) == (
+                200,
+                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+            )
     assert len(stored) == 1
     assert stored[0][1:4] == ("tool-one", "abandoned", accepted_body)
     assert stored[0][7] == "caller disconnected"
@@ -1011,7 +1112,10 @@ async def test_case_22_caller_leaves_mid_body(pg_db, monkeypatch):
             _, writer = await open_raw(server.port, token, 1000, b"x" * 500)
             await hang_up(writer)
             stored = await stored_rows(pg_db, 1)
-            assert await health(server.port) == (200, {"status": "ok", "abandoned": 1, "upstream": "ok"})
+            assert await health(server.port) == (
+                200,
+                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+            )
     assert [row[1:4] + row[6:8] for row in stored] == [
         ("tool-one", "abandoned", None, None, "caller disconnected")
     ]
@@ -1090,7 +1194,10 @@ async def test_case_23_stop_while_waiting_for_a_cancelled_forward(pg_db, monkeyp
             stored = await rows(pg_db)
         assert [(row[2], row[7]) for row in stored] == [("error", "server stopping")]
         async with served(app) as again:
-            assert await health(again.port) == (200, {"status": "ok", "abandoned": 0, "upstream": "ok"})
+            assert await health(again.port) == (
+                200,
+                {"status": "ok", "abandoned": 0, "upstream": "ok"},
+            )
 
 
 @pytest.mark.anyio
@@ -1363,7 +1470,10 @@ async def test_each_hang_up_counts_once_and_logs_no_error(
                         await settled(hang.started)
                 await hang_up(writer)
                 await stored_rows(pg_db, count)
-            assert await health(server.port) == (200, {"status": "ok", "abandoned": 2, "upstream": "ok"})
+            assert await health(server.port) == (
+                200,
+                {"status": "ok", "abandoned": 2, "upstream": "ok"},
+            )
     assert [(row[2], row[7]) for row in await rows(pg_db)] == [
         ("abandoned", "caller disconnected")
     ] * 2
@@ -1606,7 +1716,10 @@ async def test_scan_case_5_a_caller_who_leaves_stops_the_scan(
             async with asyncio.timeout(3):
                 (row,) = await stored_rows(pg_db, 1)
             assert not process_running(pid)
-            assert await health(server.port) == (200, {"status": "ok", "abandoned": 1, "upstream": "ok"})
+            assert await health(server.port) == (
+                200,
+                {"status": "ok", "abandoned": 1, "upstream": "ok"},
+            )
         finally:
             (tmp_path / "release").touch()
     assert (row[2], row[3], row[7]) == ("abandoned", None, "caller disconnected")
@@ -2044,9 +2157,10 @@ async def test_each_request_has_its_own_attempts(pg_db, monkeypatch):
         response,
     )
     body, _, _ = accepted_request()
-    async with prepared(
-        pg_db, monkeypatch, mock, sleep=Waits(), rand=lambda: 0.0
-    ) as (app, token):
+    async with prepared(pg_db, monkeypatch, mock, sleep=Waits(), rand=lambda: 0.0) as (
+        app,
+        token,
+    ):
         async with served(app, grace=1) as server:
             statuses = []
             for _ in range(2):
@@ -2098,9 +2212,10 @@ async def test_a_retrying_request_cut_off_keeps_its_attempts(
         sleep, mock = Waits(), ThenHanging()
         reached = mock.started
     body, _, _ = accepted_request()
-    async with prepared(
-        pg_db, monkeypatch, mock, sleep=sleep, rand=lambda: 0.0
-    ) as (app, token):
+    async with prepared(pg_db, monkeypatch, mock, sleep=sleep, rand=lambda: 0.0) as (
+        app,
+        token,
+    ):
         async with served(app, grace=1) as server:
             _, writer = await open_raw(server.port, token, len(body), body)
             await settled(reached)
@@ -2117,7 +2232,9 @@ async def test_a_retrying_request_cut_off_keeps_its_attempts(
     assert (found[0][2], found[0][7]) == (outcome, error)
     _, attempts = await record_detail(pg_db, found[0][0])
     assert attempts == [(503, "upstream status 503"), *cut]
-    assert all(0 <= seconds < 5 for _, seconds in await attempt_times(pg_db, found[0][0]))
+    assert all(
+        0 <= seconds < 5 for _, seconds in await attempt_times(pg_db, found[0][0])
+    )
 
 
 # Slice 04a2: the caller's deadline and the outage on the health check.
@@ -2708,9 +2825,7 @@ async def test_deadline_7_half_a_body(pg_db, monkeypatch):
 async def test_deadline_7_a_body_that_never_pauses(pg_db, monkeypatch):
     seen, body = Seen(), request()
     async with timed(pg_db, monkeypatch, seen, Time()) as (server, token):
-        reader, writer = await open_with(
-            server, token, body, [(DEADLINE, "1")], send=1
-        )
+        reader, writer = await open_with(server, token, body, [(DEADLINE, "1")], send=1)
 
         async def dribble():
             for byte in body[1:40]:
@@ -2828,9 +2943,7 @@ async def test_deadline_8_a_caller_who_leaves(pg_db, monkeypatch, tmp_path, wher
 async def test_deadline_8_a_stop_while_waiting(pg_db, monkeypatch):
     hang = Hanging()
     async with timed(pg_db, monkeypatch, hang, Time()) as (server, token):
-        reader, writer = await open_with(
-            server, token, request(), [(DEADLINE, "30")]
-        )
+        reader, writer = await open_with(server, token, request(), [(DEADLINE, "30")])
         await settled(hang.started)
         server.instance.should_exit = True
         status, _, answer = await read_answer(reader)
@@ -2839,9 +2952,7 @@ async def test_deadline_8_a_stop_while_waiting(pg_db, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(
-    pg_db, monkeypatch
-):
+async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(pg_db, monkeypatch):
     t, calls = Time(), []
 
     def handler(req):
@@ -2910,9 +3021,7 @@ async def test_deadline_8_a_caller_leaving_as_the_deadline_fires(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("ends", ["refused", "scanned"])
-async def test_deadline_8_a_scan_ending_as_the_deadline_fires(
-    pg_db, monkeypatch, ends
-):
+async def test_deadline_8_a_scan_ending_as_the_deadline_fires(pg_db, monkeypatch, ends):
     t = Time()
 
     async def scrub(state, questions, scanner, pool=None):

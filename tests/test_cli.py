@@ -420,7 +420,12 @@ async def run_status(argv):
 def serve_env(cli_env, monkeypatch, betterleaks):
     monkeypatch.setenv("JEV_HOST", "jev.test")
     monkeypatch.setenv("TYPESAFE_API_KEY", "sk-marker-03b4-example")
-    for name in ("JEV_PORT", "JEV_BIND", "JEV_GRACE_SECONDS"):
+    for name in (
+        "TYPESAFE_API_KEY_FILE",
+        "JEV_PORT",
+        "JEV_BIND",
+        "JEV_GRACE_SECONDS",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("JEV_BETTERLEAKS", str(betterleaks))
     return cli_env
@@ -459,6 +464,19 @@ async def refused_serve(constructed):
         await asyncio.wait({serving}, timeout=10)
         pytest.fail("jev serve started a server instead of refusing")
     return serving.result()
+
+
+@pytest.mark.anyio
+async def test_key_file_6_serve_names_the_file_setting(
+    serve_env, monkeypatch, tmp_path, capsys, constructed
+):
+    path = tmp_path / "key"
+    path.write_text("sk-marker-03f two words")
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+    monkeypatch.setenv("TYPESAFE_API_KEY_FILE", str(path))
+    assert await refused_serve(constructed) == 2
+    output(capsys, "", "jev: setting TYPESAFE_API_KEY_FILE is missing or invalid\n")
+    assert constructed == []
 
 
 @pytest.mark.anyio
@@ -612,7 +630,10 @@ async def test_case_26_serve_runs(serve_env, monkeypatch, capfd, constructed):
     async with jev_serve(monkeypatch, constructed) as serving:
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             got = await client.get(f"http://127.0.0.1:{serving.port}/healthz")
-        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0, "upstream": "ok"})
+        assert (got.status_code, got.json()) == (
+            200,
+            {"status": "ok", "abandoned": 0, "upstream": "ok"},
+        )
         assert "server" not in got.headers
         async with asyncio.timeout(5):
             while await runtime_connections(serve_env):
@@ -632,7 +653,10 @@ async def test_serve_listens_only_on_jev_bind(serve_env, monkeypatch, constructe
     async with jev_serve(monkeypatch, constructed) as serving:
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             got = await client.get(f"http://127.0.0.2:{serving.port}/healthz")
-        assert (got.status_code, got.json()) == (200, {"status": "ok", "abandoned": 0, "upstream": "ok"})
+        assert (got.status_code, got.json()) == (
+            200,
+            {"status": "ok", "abandoned": 0, "upstream": "ok"},
+        )
         with pytest.raises(ConnectionRefusedError):
             await asyncio.wait_for(
                 asyncio.open_connection("127.0.0.1", serving.port), 10
