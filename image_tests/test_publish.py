@@ -164,13 +164,18 @@ def fake(tmp_path, answers, program=STUB):
         server.server_close()
 
 
-def guarded(token_answer):
-    """Answers as ghcr.io does: 401 with a challenge, then what the token allows."""
+def guarded(token_answer, refusal=None):
+    """Answers as ghcr.io does: 401 with a challenge, then what the token allows.
+
+    With a refusal status, the manifest is refused even to a caller that shows the token.
+    """
 
     def answers(request):
         if request.path.startswith("/token"):
             return token_answer
         if request.headers.get("Authorization") == "Bearer anonymous-token":
+            if refusal:
+                return refusal, {}, b""
             return 200, {"Docker-Content-Digest": RIGHT}, b""
         challenge = (
             f'Bearer realm="http://{request.headers["Host"]}/token",'
@@ -199,6 +204,16 @@ def test_3_answers_the_sign_in_question_without_credentials(tmp_path):
 def test_4_names_a_private_package(tmp_path, status):
     denied = (status, {}, b'{"errors":[{"code":"DENIED"}]}')
     with fake(tmp_path, guarded(denied)) as (host, _, env):
+        done = publish("given", f"{host}/some/where", "f00d", env)
+    assert (done.returncode, done.stdout) == (3, ""), done.stderr
+    for words in ("not public", f"{host}/some/where", "visibility", "publish job again"):
+        assert words in done.stderr
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_4_names_a_package_refused_despite_the_token(tmp_path, status):
+    token = (200, {}, json.dumps({"token": "anonymous-token"}).encode())
+    with fake(tmp_path, guarded(token, refusal=status)) as (host, _, env):
         done = publish("given", f"{host}/some/where", "f00d", env)
     assert (done.returncode, done.stdout) == (3, ""), done.stderr
     for words in ("not public", f"{host}/some/where", "visibility", "publish job again"):
