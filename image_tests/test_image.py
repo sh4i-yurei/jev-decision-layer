@@ -11,7 +11,6 @@ import json
 import os
 import random
 import re
-import shlex
 import shutil
 import string
 import subprocess
@@ -19,7 +18,6 @@ import sys
 import tarfile
 import time
 import tomllib
-import uuid
 from pathlib import Path
 
 import pytest
@@ -29,13 +27,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import scanner_archive
 
+from containers import CLI, SLOW, ok, pull, run, unique
 from jev_decision_layer import pin
 
-CLI = shlex.split(os.environ.get("JEV_CONTAINER", "docker"))
 PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
 SOURCE = "https://github.com/sh4i-yurei/jev-decision-layer"
 PG = "docker.io/pgvector/pgvector@sha256:4bdc16048580b56345bca441bffe8d9b45dd2f5d76963808c853df1661df6e00"
-SLOW = 240  # seconds for a pull or a build on a cold machine
 
 # Runs inside the server's container: the server listens only on that loopback.
 CLIENT = """
@@ -64,9 +61,11 @@ print(json.dumps({d.metadata["Name"].lower().replace("_", "-"): d.version for d 
 # What is in /opt/jev that neither an installed package nor venv itself put there.
 STRAYS = """
 import importlib.metadata as m, os, subprocess
+def refuse(error):
+    raise error  # os.walk would otherwise skip a folder it can't read
 def entries(top):
     return {os.path.relpath(os.path.join(folder, name), top)
-            for folder, folders, files in os.walk(top) for name in files + folders
+            for folder, folders, files in os.walk(top, onerror=refuse) for name in files + folders
             if name in files or os.path.islink(os.path.join(folder, name))}
 subprocess.run(["/usr/local/bin/python", "-m", "venv", "--without-pip", "/tmp/fresh"], check=True)
 owned = {os.path.relpath(os.path.normpath(d.locate_file(f)), "/opt/jev")
@@ -83,31 +82,10 @@ def image():
     return name
 
 
-def run(*args, stdin=None, timeout=50):
-    return subprocess.run(
-        [*CLI, *args],
-        capture_output=True,
-        text=True,
-        input=stdin,
-        timeout=timeout,
-        check=False,
-    )
-
-
-def ok(*args, stdin=None, timeout=50):
-    done = run(*args, stdin=stdin, timeout=timeout)
-    assert done.returncode == 0, (args, done.stdout, done.stderr)
-    return done.stdout.strip()
-
-
-def unique(kind):
-    return f"jev-image-{kind}-{uuid.uuid4().hex[:8]}"
-
-
 @contextlib.contextmanager
 def container(kind):
     """A name for one container, which is removed however the block ends."""
-    name = unique(kind)
+    name = unique(f"image-{kind}")
     try:
         yield name
     finally:
@@ -127,13 +105,13 @@ def base_name():
 @pytest.fixture(scope="module")
 def base():
     name = base_name()
-    ok("pull", name, timeout=SLOW)
+    pull(name)
     return name
 
 
 @pytest.fixture(scope="module")
 def database():
-    ok("pull", PG, timeout=SLOW)
+    pull(PG)
     with container("pg") as name:
         ok(
             "run",
@@ -412,7 +390,7 @@ def test_7_a_stale_lock_fails_the_build(tmp_path):
     project = copy / "pyproject.toml"
     project.write_text(project.read_text().replace(pinned, "httpx==0.0.1"))
 
-    tag = unique("stale")
+    tag = unique("image-stale")
     try:
         done = run("build", "-t", tag, str(copy), timeout=SLOW)
     finally:

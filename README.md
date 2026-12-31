@@ -180,6 +180,24 @@ runs as user 10001 and works on a read-only file system.
 docker build -t jev .
 ```
 
+#### The published image
+
+Every commit on `main` that passes its checks publishes the image those checks tested, as
+`ghcr.io/sh4i-yurei/jev-decision-layer`, tagged with the full commit SHA. To find a commit's
+digest, open its run on GitHub: the summary holds one line,
+`ghcr.io/sh4i-yurei/jev-decision-layer@sha256:…`. Deploy that line, not the tag, because a full
+rerun of a commit builds a new image and moves the tag to it. Pulling needs no sign-in.
+
+If the `publish` job stops with exit 3, the image was pushed but the package isn't public. In the
+package's settings on GitHub, change its visibility to public, which can't be undone. Then choose
+"Re-run failed jobs", not "Re-run all jobs", which builds a new image.
+
+The tested image is handed to the `publish` job as a file that GitHub keeps for 7 days, so that
+job can't be run again after that. A run that was still waiting when a newer push to `main`
+replaced it publishes nothing, so that commit has no image.
+
+#### Running it
+
 The image runs `jev serve` by default. Give any other command as arguments:
 
 ```
@@ -212,8 +230,12 @@ With Podman, name it in `JEV_CONTAINER`:
 
 ```
 podman build -t jev .
-JEV_IMAGE=localhost/jev JEV_CONTAINER=podman python -m pytest -o faulthandler_timeout=600 image_tests
+JEV_IMAGE=localhost/jev JEV_CONTAINER=podman JEV_PUSH_OPTIONS=--tls-verify=false \
+  python -m pytest -o faulthandler_timeout=600 image_tests
 ```
+
+The publishing tests push to a registry of their own on the loopback address. Podman needs
+`--tls-verify=false` to reach it, and Docker needs no option.
 
 The image installs only what `requirements.lock` and `build-requirements.lock` list, by hash.
 Regenerate both after changing a dependency:
