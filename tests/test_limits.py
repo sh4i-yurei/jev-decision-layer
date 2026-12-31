@@ -646,6 +646,32 @@ async def test_a_place_is_free_after_a_cut(pg_db, monkeypatch):
             await hang_up(writer)
 
 
+@pytest.mark.parametrize("how", ["deadline", "left"])
+async def test_a_place_is_free_after_a_cut_spend_read(pg_db, monkeypatch, how):
+    original, hang, began = decisions.spent_today, [True], []
+
+    async def read(conn):
+        began.append(1)
+        if hang:
+            await asyncio.Event().wait()
+        return await original(conn)
+
+    monkeypatch.setattr(decisions, "spent_today", read)
+    mock = Replay(response)
+    async with app(pg_db, monkeypatch, mock, in_flight=1) as a:
+        if how == "left":
+            _, leaver = await a.open("cut")
+            await until(lambda: began)
+            await hang_up(leaver)
+            await stored_rows(pg_db, 1)
+        else:
+            assert (await a.ask("cut", deadline=3))[0] == 504
+            assert began
+        hang.clear()
+        assert (await a.ask("next", seconds=8))[0] == 200
+    assert mock.calls == 1
+
+
 async def test_the_health_check_clears_when_an_attempt_is_let_through(
     pg_db, monkeypatch
 ):
