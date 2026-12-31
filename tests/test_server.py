@@ -3649,3 +3649,61 @@ async def test_an_answer_found_after_the_deadline_is_not_used(pg_db, monkeypatch
         status, answer = await call(server, token, "30")
     assert (status, answer.get("error"), len(seen)) == (504, "waited too long", 1)
     assert (await rows(pg_db))[-1][2] == "timed_out"
+
+
+@pytest.mark.anyio
+async def test_a_reused_answer_neither_ends_nor_starts_an_outage(pg_db, monkeypatch):
+    t, upstream_ = Time(still=True), Upstream()
+    asked = request(state={"diff": "asked before"})
+    async with timed(pg_db, monkeypatch, upstream_, t) as (server, token):
+
+        async def ask_at(minutes, body, status=502):
+            t.now = minutes * 60
+            upstream_.status, upstream_.body = status, b"{}"
+            got, _ = await call(server, token, body=body)
+            _, said = await health(server.port)
+            return got, said["upstream"]
+
+        def another(minutes):
+            return request(state={"diff": f"another at {minutes}"})
+
+        assert await ask_at(0, asked, 200) == (200, "ok")
+        # Reused answers every five minutes don't begin a streak of failures.
+        for minutes in (0, 5, 10):
+            assert await ask_at(minutes, asked) == (200, "ok"), minutes
+        assert await ask_at(15, another(15)) == (502, "ok")
+
+        for minutes in (20, 25):
+            assert await ask_at(minutes, another(minutes)) == (502, "ok")
+        assert await ask_at(30, another(30)) == (502, failing(15))
+        # Nor does one end the outage that real failures have reported.
+        assert await ask_at(31, asked) == (200, failing(15))
+
+
+@pytest.mark.anyio
+async def test_a_reused_answer_does_not_wait_for_a_place(pg_db, monkeypatch):
+    held, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(req):
+        calls.append(req)
+        if len(calls) > 1:
+            held.set()
+            await release.wait()
+        return response()
+
+    async with (
+        prepared(pg_db, monkeypatch, handler, settings={"in_flight": 1}) as (app, token),
+        served(app, grace=1) as server,
+    ):
+        assert (await call(server, token))[0] == 200
+        other = request(state={"diff": "holds the only place"})
+        holding_reader, holding_writer = await open_with(server, token, other)
+        await asyncio.wait_for(held.wait(), 8)
+        again = asyncio.create_task(call(server, token))
+        done, _ = await asyncio.wait({again}, timeout=8)
+        release.set()
+        status, _ = await again
+        assert (await read_answer(holding_reader))[0] == 200
+        await hang_up(holding_writer)
+    assert (bool(done), status, len(calls)) == (True, 200, 2)
