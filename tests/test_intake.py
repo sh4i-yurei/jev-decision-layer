@@ -147,9 +147,9 @@ def test_case_3_encoding():
     ):
         assert intake.check_headers(headers) == refused
 
-    assert intake.check_headers([(b"content-encoding", b"Identity")]) == intake.Headers(
-        None, None
-    )
+    assert intake.check_headers(
+        [(b"content-encoding", b"Identity")]
+    ) == intake.Headers(None, None)
 
     both = [(b"x-jev-cutoffs", b"{"), (b"content-encoding", b"gzip")]
     assert intake.check_headers(both) == refused

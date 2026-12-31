@@ -561,9 +561,7 @@ async def test_a_503_then_an_answer():
         pytest.param({"retry-after": "0"}, 0.5, id="zero"),
         pytest.param({"retry-after-ms": "0"}, 0.5, id="zero-ms"),
         pytest.param({"retry-after": http_date(10)[:-4]}, 0.5, id="no-zone"),
-        pytest.param(
-            {"retry-after": http_date(10)[:-3] + "-0000"}, 0.5, id="minus-zone"
-        ),
+        pytest.param({"retry-after": http_date(10)[:-3] + "-0000"}, 0.5, id="minus-zone"),
         pytest.param({"retry-after": "Thu, 24 Dec 99999 12:00:10 GMT"}, 0.5, id="year"),
         pytest.param({"retry-after": "\u00b2".encode()}, 0.5, id="superscript"),
         pytest.param({"retry-after-ms": "\u00b2".encode()}, 0.5, id="superscript-ms"),

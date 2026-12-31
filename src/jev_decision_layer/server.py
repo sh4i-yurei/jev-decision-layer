@@ -147,6 +147,21 @@ async def _receive(receive, until):
         reading.cancel()
 
 
+def _not_sent(outcome, error, caller, received_at, accepted, sent, replacements):
+    """The record of a scanned request that TypeSafe was never asked, and why."""
+    return decisions.Record(
+        caller,
+        outcome,
+        received_at,
+        accepted.questions,
+        accepted.cutoffs_named,
+        sent,
+        replacements=replacements,
+        model_sent=pin.MODEL,
+        error=error,
+    )
+
+
 async def _connect():
     timeout = {} if "PGCONNECT_TIMEOUT" in os.environ else {"connect_timeout": 10}
     return await psycopg.AsyncConnection.connect("", autocommit=True, **timeout)
@@ -502,121 +517,52 @@ def make_app(
                         replacements = scanned.replacements
 
             if record is None and sent is not None and not checked.fresh:
+                scanned_request = (caller, received_at, result, sent, replacements)
                 if deadline_at is not None and monotonic() >= deadline_at:
-                    record = decisions.Record(
-                        caller,
-                        "timed_out",
-                        received_at,
-                        result.questions,
-                        result.cutoffs_named,
-                        sent,
-                        replacements=replacements,
-                        model_sent=pin.MODEL,
-                        error="deadline",
-                    )
+                    record = _not_sent("timed_out", "deadline", *scanned_request)
                 else:
                     key = decisions.reuse_key(sent, pin.MODEL, result.questions.version)
                     lookup = asyncio.create_task(read_reusable(key))
-                    until = asyncio.get_running_loop().time() + 5
+                    until = asyncio.get_running_loop().time() + limits.READ_LIMIT
                     deadline_until = _loop_time(deadline_at, monotonic)
                     if deadline_until is not None:
                         until = min(until, deadline_until)
                     await _first({lookup, watch}, until)
+                    timed_out = not lookup.done()
+                    lookup.cancel()
+                    await asyncio.wait([lookup])
                     if watch.done():
                         left = True
-                        lookup.cancel()
-                        await asyncio.wait([lookup])
                         abandoned += 1
+                        record = _not_sent(
+                            "abandoned", "caller disconnected", *scanned_request
+                        )
+                        write = spawn(record)
+                        await asyncio.shield(write)
+                        return
+                    failure = None
+                    if deadline_at is not None and monotonic() >= deadline_at:
+                        record = _not_sent("timed_out", "deadline", *scanned_request)
+                    elif timed_out:
+                        failure = "TimeoutError"
+                    elif lookup.exception() is not None:
+                        failure = type(lookup.exception()).__name__
+                    elif (source := lookup.result()) is not None:
                         record = decisions.Record(
                             caller,
-                            "abandoned",
+                            "reused",
                             received_at,
                             result.questions,
                             result.cutoffs_named,
                             sent,
                             replacements=replacements,
-                            model_sent=pin.MODEL,
-                            error="caller disconnected",
+                            model_answered=source.model_answered,
+                            answers=source.answers,
+                            reused_from=source.id,
                         )
-                        write = spawn(record)
-                        await asyncio.shield(write)
-                        return
-                    if not lookup.done():
-                        lookup.cancel()
-                        await asyncio.wait([lookup])
-                        if deadline_at is not None and monotonic() >= deadline_at:
-                            record = decisions.Record(
-                                caller,
-                                "timed_out",
-                                received_at,
-                                result.questions,
-                                result.cutoffs_named,
-                                sent,
-                                replacements=replacements,
-                                model_sent=pin.MODEL,
-                                error="deadline",
-                            )
-                        else:
-                            print(
-                                "jev: reuse lookup failed: TimeoutError",
-                                file=sys.stderr,
-                            )
-                            record = decisions.Record(
-                                caller,
-                                "error",
-                                received_at,
-                                result.questions,
-                                result.cutoffs_named,
-                                sent,
-                                replacements=replacements,
-                                model_sent=pin.MODEL,
-                                error="reuse lookup",
-                            )
-                    else:
-                        try:
-                            source = lookup.result()
-                        except Exception as exc:
-                            print(
-                                f"jev: reuse lookup failed: {type(exc).__name__}",
-                                file=sys.stderr,
-                            )
-                            record = decisions.Record(
-                                caller,
-                                "error",
-                                received_at,
-                                result.questions,
-                                result.cutoffs_named,
-                                sent,
-                                replacements=replacements,
-                                model_sent=pin.MODEL,
-                                error="reuse lookup",
-                            )
-                        else:
-                            if deadline_at is not None and monotonic() >= deadline_at:
-                                record = decisions.Record(
-                                    caller,
-                                    "timed_out",
-                                    received_at,
-                                    result.questions,
-                                    result.cutoffs_named,
-                                    sent,
-                                    replacements=replacements,
-                                    model_sent=pin.MODEL,
-                                    error="deadline",
-                                )
-                            elif source is not None:
-                                record = decisions.Record(
-                                    caller,
-                                    "reused",
-                                    received_at,
-                                    result.questions,
-                                    result.cutoffs_named,
-                                    sent,
-                                    replacements=replacements,
-                                    model_answered=source.model_answered,
-                                    answers=source.answers,
-                                    reused_from=source.id,
-                                )
+                    if failure is not None:
+                        print(f"jev: reuse lookup failed: {failure}", file=sys.stderr)
+                        record = _not_sent("error", "reuse lookup", *scanned_request)
 
             if record is not None:
                 if watch is not None:
@@ -696,16 +642,14 @@ def make_app(
                             caller, "error", received_at, error="server stopping"
                         )
                     else:
-                        record = decisions.Record(
-                            caller,
+                        record = _not_sent(
                             "error",
+                            "server stopping",
+                            caller,
                             received_at,
-                            result.questions,
-                            result.cutoffs_named,
+                            result,
                             sent,
-                            replacements=replacements,
-                            model_sent=pin.MODEL,
-                            error="server stopping",
+                            replacements,
                         )
                 elif forward.done() and not forward.cancelled():
                     watch.cancel()

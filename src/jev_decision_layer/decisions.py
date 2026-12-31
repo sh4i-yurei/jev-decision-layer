@@ -220,10 +220,7 @@ async def find_reusable(conn, key):
         where reuse_key=%s and outcome='answered'
         and not exists (
             select 1 from json_each(records.answers) as item
-            where item.value->>'type'='choice'
-            and (case when json_typeof(item.value->'confidence')='number'
-                then (item.value->>'confidence')::numeric between 0 and 1
-                else false end) is not true
+            where item.value->>'type'='choice' and item.value->'confidence' is null
         )
         order by id limit 1""",
         (key,),
