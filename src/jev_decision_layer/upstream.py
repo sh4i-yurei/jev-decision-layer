@@ -1,6 +1,7 @@
 """TypeSafe attempts, the waits between them, and their record-ready result."""
 
 import asyncio
+import contextlib
 import random
 import re
 import sys
@@ -12,7 +13,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from . import pin, wire
+from . import limits, pin, wire
 from .answers import ChoiceAnswer, NoulAnswer
 from .decisions import Attempt, Record
 from .questions import QuestionSet
@@ -23,6 +24,8 @@ REPLY_LIMIT = 1048576
 UNLIMITED_STATUSES = frozenset({429, 503, 529})
 LIMITED_STATUSES = frozenset({408, 500, 502, 504})
 LOST = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+# No connection was made, so TypeSafe never saw the request.
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 LIMITED_ATTEMPTS = 5
 WAIT_LIMIT = 60
 # An attempt with less time left than this would mostly be paid for and thrown away.
@@ -160,11 +163,13 @@ async def forward(
     deadline_at: float | None = None,
     monotonic=time.monotonic,
     observe=lambda signal: None,
+    claim: limits.Claim | None = None,
 ) -> Forwarded:
     """Send the request, trying again while its failure may pass and time is left.
 
     `deadline_at` is on the `monotonic` clock. `observe` is told after each attempt what
-    it says about TypeSafe: `answer`, `refusal`, `failure` or None.
+    it says about TypeSafe: `answer`, `refusal`, `failure` or None. With a `claim`,
+    each attempt waits for a place and is sent only while the day's cap allows it.
     """
     if progress is None:
         progress = Progress()
@@ -175,24 +180,58 @@ async def forward(
     def left() -> float:
         return float("inf") if deadline_at is None else deadline_at - monotonic()
 
-    def timed_out() -> Forwarded:
+    def stopped(outcome: str, error: str) -> Forwarded:
         # The last failed attempt's reply stays on the record.
         last = result or Forwarded(
-            "timed_out", pin.MODEL, None, None, None, None, None, None, None, None
+            outcome, pin.MODEL, None, None, None, None, None, None, None, None
         )
         return replace(
             last,
-            outcome="timed_out",
-            error="deadline",
+            outcome=outcome,
+            error=error,
             attempts=tuple(progress.finished),
         )
+
+    def timed_out() -> Forwarded:
+        return stopped("timed_out", "deadline")
+
+    def unknown() -> None:
+        if claim is not None:
+            claim.unknown()
 
     while True:
         if left() < LEAST_ATTEMPT:
             return timed_out()
-        result, kind, headers = await _attempt(
-            client, key, body, questions, progress, deadline_at, observe
-        )
+        until = None
+        if deadline_at is not None:
+            until = asyncio.get_running_loop().time() + left()
+        turn = contextlib.nullcontext() if claim is None else claim.turn(until)
+        try:
+            async with turn:
+                # The wait for a place and the spend read may have used the time up.
+                if left() < LEAST_ATTEMPT:
+                    return timed_out()
+                try:
+                    result, kind, headers = await _attempt(
+                        client,
+                        key,
+                        body,
+                        questions,
+                        progress,
+                        deadline_at,
+                        observe,
+                        unknown,
+                    )
+                except asyncio.CancelledError:
+                    # A caller that left, or a stop: the request may be on its way.
+                    unknown()
+                    raise
+        except limits.OutOfTime:
+            return timed_out()
+        except limits.OverCap:
+            return stopped("spend_cap", "spend cap")
+        except limits.SpendUnread:
+            return stopped("error", "spend read")
         if kind != "final":
             failures[kind] += 1
             if kind == "unlimited" or failures[kind] < LIMITED_ATTEMPTS:
@@ -229,6 +268,7 @@ async def _attempt(
     progress: Progress,
     deadline_at: float | None,
     observe,
+    unknown,
 ):
     """One call: its result without attempts, its retry class and reply headers."""
     started_at = datetime.now(timezone.utc)
@@ -327,9 +367,15 @@ async def _attempt(
         if response is not None:
             await _close(response)
 
-    if cut or (failure is not None and limit.expired()):
+    cut = cut or (failure is not None and limit.expired())
+    # A cut can fall while connecting, and then nobody knows whether it was sent.
+    never_sent = not cut and isinstance(failure, NEVER_SENT)
+    # A status other than success is taken as not billed.
+    if cost_usd is None and status in (None, 200) and not never_sent:
+        unknown()
+
+    if cut:
         # A cut attempt had no reply, so nothing of one is kept.
-        cut = True
         status = None
         headers = {}
         request_id = raw_reply = None

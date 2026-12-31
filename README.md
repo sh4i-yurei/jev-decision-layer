@@ -77,6 +77,8 @@ Its environment:
 | `JEV_BIND` | The address to listen on. Default `127.0.0.1`. |
 | `JEV_GRACE_SECONDS` | How long a stop waits for requests in flight before cutting them off, 1 to 15. Default 5. |
 | `JEV_BETTERLEAKS` | The Betterleaks binary the server runs on every request's state. Default `/usr/local/bin/betterleaks`. `jev serve` refuses to start, with exit 5, when it is missing or isn't the pinned build. |
+| `JEV_IN_FLIGHT` | How many attempts may be talking to TypeSafe at once, across every caller: 1 to 64, or `none` for no limit. Default 4. |
+| `JEV_DAILY_CAP_USD` | What a day may cost at TypeSafe, from 0.01 to 5 with at most two decimal places. Default 5.00. |
 | `PGHOST`, `PGDATABASE`, `PGUSER` and libpq's other `PG*` variables | The decisions log's database, read by libpq. |
 
 A bad setting is reported as `jev: setting <VAR> is missing or invalid`. The value itself is never
@@ -101,14 +103,53 @@ Limits to know when running the server:
 - A request without a deadline has no overall time limit. It keeps trying until it gets an
   answer, its caller leaves or the server stops. A DNS, TLS or network fault on the server's side counts as a lost
   connection, so callers wait instead of getting an error.
-- Nothing limits how many requests wait at once, and nothing caps what retries spend. Whether
-  TypeSafe bills an attempt that timed out or broke off is unverified.
+- Nothing limits how many requests wait at once. Whether TypeSafe bills an attempt that timed
+  out, broke off or got an error status is unverified.
 - The record is written when the request ends, so a killed server loses a request that was still
   retrying.
 - During an outage `jev-gate` asks the server to stop two seconds before the gate's own
   deadline, so its requests are normally recorded as `timed_out`. With a gate deadline of
   1 or 2 seconds, or if a slow database uses up that margin, the gate may leave first and
   the request is recorded as `abandoned`.
+
+### The places in flight
+
+At most `JEV_IN_FLIGHT` attempts run at once, whoever sent them. A request holds a place only
+while the day's spend is read and one attempt is made, never while it waits to retry. Waiting
+for a place ends at the caller's deadline and when the caller leaves. An attempt's own time
+starts when it is sent.
+
+### The day's spend cap
+
+Before each attempt the server adds up what the log says was spent today (by the UTC day), an
+estimate for every request under way, and an estimate for every attempt whose cost nobody named.
+An estimate is the bytes of the scanned body at the input price. When the sum is over
+`JEV_DAILY_CAP_USD`, nothing is sent: the answer is 402
+`{"error":"spend cap","record_id":N}`, the record is `spend_cap`, and nothing retries it. A sum
+equal to the cap is sent. If the spend can't be read within 5 seconds, nothing is sent either:
+the answer is 503 `{"error":"spend read","record_id":N}`.
+
+An attempt's cost is unknown when it may have left the server and ended without saying what it
+cost: it was cut off by a deadline or a caller that left, it timed out or lost its connection,
+or a 200 named no usage. It counts at its estimate, in memory, for the day it ended. An attempt
+that never connected, or got a status other than 200, counts as free. The log holds only costs
+that TypeSafe named.
+
+Every 200 answer from `GET /healthz` has a `spend` field. It is `cap reached` from the first 402
+until an attempt is let through again or the UTC day ends, and otherwise `ok`. The status code
+does not change with it.
+
+Known limits of the cap:
+
+- After a long outage in which TypeSafe takes requests and never answers, large bodies can use
+  the cap up. A 1 MiB body adds about $0.044 for each attempt, so about 115 attempts reach $5,
+  and then every caller, the gate included, gets 402 until midnight UTC or a restart. At a usual
+  3,000 bytes it takes about 40,000 attempts.
+- A restart forgets the costs counted in memory.
+- Near the cap, a request can be refused because of another that is refused or answered a
+  moment later. The 402 is still final.
+- The bytes are an upper bound on the tokens of text. A state that points to an image could
+  cost more than its bytes suggest.
 
 ### The caller's deadline
 

@@ -10,12 +10,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
 
-from . import callers, decisions, intake, pin, scan, upstream, wire
+from . import callers, decisions, intake, limits, pin, scan, upstream, wire
 
 
 BODY_LIMIT = 1048576
@@ -51,6 +52,8 @@ class Settings:
     bind: str = "127.0.0.1"
     grace: int = 5
     scanner: Path = Path("/usr/local/bin/betterleaks")
+    in_flight: int | None = 4
+    cap: Decimal = Decimal(5)
 
     @classmethod
     def from_env(cls):
@@ -78,7 +81,16 @@ class Settings:
         # The scan runs in an empty temporary folder, so a relative path can't work.
         if not scanner.is_absolute():
             raise SettingsError("JEV_BETTERLEAKS")
-        return cls(host, key, port, bind, grace, scanner)
+        in_flight = None
+        if os.environ.get("JEV_IN_FLIGHT") != "none":
+            in_flight = _number("JEV_IN_FLIGHT", "4", 1, 64)
+        cap = os.environ.get("JEV_DAILY_CAP_USD", "5.00")
+        if (
+            not re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?", cap)
+            or not Decimal("0.01") <= Decimal(cap) <= 5
+        ):
+            raise SettingsError("JEV_DAILY_CAP_USD")
+        return cls(host, key, port, bind, grace, scanner, in_flight, Decimal(cap))
 
 
 class Outage:
@@ -193,11 +205,18 @@ async def _respond(send, record, record_id, result):
             _json({"error": "waited too long", "record_id": record_id}),
             extra,
         )
-    if record.outcome == "error" and record.error == "server stopping":
+    if record.outcome == "spend_cap":
+        return await _answer(
+            send,
+            402,
+            _json({"error": "spend cap", "record_id": record_id}),
+            extra,
+        )
+    if record.outcome == "error" and record.error in ("server stopping", "spend read"):
         return await _answer(
             send,
             503,
-            _json({"error": "server stopping", "record_id": record_id}),
+            _json({"error": record.error, "record_id": record_id}),
             extra,
         )
     return await _answer(
@@ -234,12 +253,28 @@ def make_app(
                 print(f"jev: secret scan failed: {type(exc).__name__}", file=sys.stderr)
                 return intake.request_refusal(503, "scan")
 
+    async def read_spend():
+        async with await _connect() as conn:
+            return await decisions.spent_today(conn)
+
+    shared = limits.Limits(settings.in_flight, settings.cap, read_spend, clock)
+
     def unsent(caller, received_at):
         # No body and no questions: unscanned text is never stored.
         return decisions.Record(caller, "timed_out", received_at, error="deadline")
 
-    def spawn(record):
-        task = asyncio.create_task(_write(record))
+    async def write_and_settle(record, claim):
+        record_id = None
+        try:
+            record_id = await _write(record)
+        finally:
+            # Here and not in the request, which can be cancelled while it waits.
+            if claim is not None:
+                claim.written(record.cost_usd if record_id is None else None)
+        return record_id
+
+    def spawn(record, claim=None):
+        task = asyncio.create_task(write_and_settle(record, claim))
         writes.add(task)
         task.add_done_callback(writes.discard)
         return task
@@ -306,6 +341,7 @@ def make_app(
                         "status": "ok",
                         "abandoned": abandoned,
                         "upstream": outage.report(),
+                        "spend": shared.report(),
                     }
                 ),
             )
@@ -348,7 +384,7 @@ def make_app(
                 ((b"www-authenticate", b"Bearer"),),
             )
 
-        result = scanning = forward = watch = write = None
+        result = scanning = forward = watch = write = claim = None
         record = deadline_at = None
         left = False
         replacements = 0
@@ -438,6 +474,7 @@ def make_app(
                 )
             else:
                 progress = upstream.Progress()
+                claim = shared.claim(sent)
                 forward = asyncio.create_task(
                     upstream.forward(
                         client,
@@ -451,6 +488,7 @@ def make_app(
                         deadline_at=deadline_at,
                         monotonic=monotonic,
                         observe=outage.note,
+                        claim=claim,
                     )
                 )
                 await asyncio.wait(
@@ -476,7 +514,7 @@ def make_app(
                         error="caller disconnected",
                         attempts=progress.attempts("caller disconnected"),
                     )
-                    write = spawn(record)
+                    write = spawn(record, claim)
                     await asyncio.shield(write)
                     return
                 watch.cancel()
@@ -488,7 +526,7 @@ def make_app(
                     sent,
                     replacements,
                 )
-            write = spawn(record)
+            write = spawn(record, claim)
             record_id = await asyncio.shield(write)
         except asyncio.CancelledError:
             if write is None:
@@ -526,11 +564,15 @@ def make_app(
                         error="server stopping",
                         attempts=progress.attempts("server stopping"),
                     )
-                write = spawn(record)
+                write = spawn(record, claim)
             record_id = await asyncio.shield(write)
             if not left:
                 await _respond(send, record, record_id, result)
             raise
+        finally:
+            # A fault can end a request before anything writes its record.
+            if claim is not None and write is None:
+                claim.dropped()
         return await _respond(send, record, record_id, result)
 
     return app
