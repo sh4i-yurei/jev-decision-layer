@@ -194,6 +194,8 @@
   reason: HTTPX 0.29.0 defaults an omitted follow_redirects argument to False, the same value passed explicitly.
 - mutant: jev_decision_layer.intake.x__dump__mutmut_2
   reason: json.dumps treats ensure_ascii=None and ensure_ascii=False identically; both keep non-ASCII question names literal in the record text and the response body.
+- mutant: jev_decision_layer.server.xǁSettingsǁfrom_env__mutmut_25
+  reason: Equivalent. Python codec names are case-insensitive, so ASCII and ascii decode the same file bytes and reject the same non-ASCII bytes.
 - mutant: jev_decision_layer.server.x__connect__mutmut_3
   reason: D13. With PGCONNECT_TIMEOUT unset this drops connect_timeout 10, which changes only how long a hung database is waited for; no test can tell the difference without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_9
