@@ -124,6 +124,7 @@ async def test_answered_path_and_exact_request():
                 "formatting_or_renaming_only": 0.0,
                 "other_or_unknown": 0.04,
             },
+            0.73,
         ),
     }
     assert (result.input_tokens, result.output_tokens, result.cost_usd) == (
@@ -492,6 +493,7 @@ async def test_every_forwarded_outcome_is_storable(pg_db):
                 assert row[8]["kind"] == {
                     "type": "choice",
                     "choice": "behaviour_change",
+                    "confidence": 0.73,
                     "probabilities": {
                         "behaviour_change": 0.78,
                         "tests_only": 0.16,

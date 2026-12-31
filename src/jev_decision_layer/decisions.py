@@ -63,6 +63,11 @@ def _answers_to_wire(answers):
                 "type": "choice",
                 "choice": answer.choice,
                 "probabilities": answer.probabilities,
+                **(
+                    {"confidence": answer.confidence}
+                    if answer.confidence is not None
+                    else {}
+                ),
             }
         )
         for name, answer in answers.items()
@@ -74,7 +79,9 @@ def _answers_from_wire(wire):
         name: (
             NoulAnswer(value["p"])
             if value["type"] == "noul"
-            else ChoiceAnswer(value["choice"], value["probabilities"])
+            else ChoiceAnswer(
+                value["choice"], value["probabilities"], value.get("confidence")
+            )
         )
         for name, value in wire.items()
     }
@@ -209,7 +216,13 @@ async def write(conn, record):
 
 async def find_reusable(conn, key):
     cursor = await conn.execute(
-        "select id,model_answered,answers from records where reuse_key=%s and outcome='answered' order by id limit 1",
+        """select id,model_answered,answers from records
+        where reuse_key=%s and outcome='answered'
+        and not exists (
+            select 1 from json_each(records.answers) as item
+            where item.value->>'type'='choice' and item.value->'confidence' is null
+        )
+        order by id limit 1""",
         (key,),
     )
     row = await cursor.fetchone()

@@ -85,6 +85,19 @@ def test_case_1_accepted():
     assert result.cutoffs_named is False
 
 
+def test_fresh_header_requires_one_literal_one():
+    from jev_decision_layer import intake
+
+    assert (
+        getattr(intake.check_headers([(b"x-jev-fresh", b"1")]), "fresh", None) is True
+    )
+    assert getattr(intake.check_headers([]), "fresh", None) is False
+    for values in ((b"yes",), (b"",), (b"1", b"1")):
+        got = intake.check_headers([(b"x-jev-fresh", value) for value in values])
+        assert isinstance(got, intake.Refused)
+        assert (got.status, got.refusals[0].reason) == (422, "fresh")
+
+
 def test_case_2_cutoffs():
     from jev_decision_layer import intake
 
@@ -235,6 +248,7 @@ def test_request_rules_are_exactly_the_table():
         "too_large": "The request body may be at most 1,048,576 bytes.",
         "deadline": "X-Jev-Deadline-Seconds must be sent at most once, as a whole "
         "number from 1 to 3600.",
+        "fresh": "X-Jev-Fresh must be sent at most once, with the value 1.",
     }
 
 

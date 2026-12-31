@@ -151,6 +151,38 @@ Known limits of the cap:
 - The bytes are an upper bound on the tokens of text. A state that points to an image could
   cost more than its bytes suggest.
 
+### Reusing an answer
+
+After the secret scan, the server looks for the oldest complete answer to the exact scanned
+request body, pinned model and question set version. A complete answer has a confidence for
+every Choice question; a set of only Noul questions needs none. The lookup uses the decisions
+log, so a matching answer needs no TypeSafe request, in-flight place or spend, even when the
+daily cap is reached or TypeSafe is down. Two matching requests that arrive before either has
+an answer may both be sent.
+
+A reused reply has TypeSafe's `model` and `answers` shape and reports zero input and output
+tokens in `usage`. Its `x-jev-record-id` names the new caller's record, and
+`x-jev-reused-from` names the original; it has no `x-typesafe-request-id`. The new record keeps
+that caller's name, cutoffs, secret replacement count and eventual decision. A caller can send
+`X-Jev-Fresh: 1` to ask TypeSafe again. Any other value, or two such headers, gets 422 with
+reason `fresh`. A fresh answer does not displace an older complete answer for later callers.
+
+The lookup stops after five seconds, at the caller's deadline, when the caller leaves, or when
+the server stops. A failed or slow lookup sends nothing and answers 503 `reuse lookup`, because
+the same log must store any answer. A deadline answers 504. An answer is reusable for as long
+as its record exists, including after the 90-day purge of its body and raw reply.
+
+Known limits of reuse:
+
+- A wrong answer remains reusable until the model or question wording changes. Rewording one
+  question changes the set version and drops all earlier answers to that set. Retiring one
+  answer is planned separately before the safety gate is enabled.
+- The answer describes only the state text. If omitted facts may have changed, send
+  `X-Jev-Fresh: 1`.
+- Answers recorded before confidence was stored cannot be reused for a set with a Choice.
+- The key uses the exact body, so different key order or spacing causes a new request.
+- A slow database can delay every request at the lookup, or at the spend read for a fresh request.
+
 ### The caller's deadline
 
 A caller can say how long it will wait with `X-Jev-Deadline-Seconds`, sent once, as a whole number

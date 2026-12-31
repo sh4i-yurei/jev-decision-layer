@@ -1387,8 +1387,20 @@ def test_case_28_grace_setting(monkeypatch):
         assert value not in str(exc.value) if value else True
 
 
+def held_lookup(monkeypatch):
+    """A reuse lookup that never ends; the returned event marks its start."""
+    started = asyncio.Event()
+
+    async def lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", lookup)
+    return started
+
+
 def hang_up_messages(where, body):
-    """The ASGI messages of a caller who leaves mid-body, mid-scan or mid-forward."""
+    """The ASGI messages of a caller who leaves at one of the places it can."""
     if where == "mid-body":
         first = {"type": "http.request", "body": body[:10], "more_body": True}
     else:
@@ -1397,7 +1409,9 @@ def hang_up_messages(where, body):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
+@pytest.mark.parametrize(
+    "where", ["mid-body", "mid-scan", "mid-lookup", "mid-forward"]
+)
 async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     pg_db, monkeypatch, tmp_path, where
 ):
@@ -1410,6 +1424,7 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
     incoming = iter(hang_up_messages(where, body))
     hang = Hanging()
     scanner = holding(tmp_path) if where == "mid-scan" else None
+    looking = held_lookup(monkeypatch) if where == "mid-lookup" else None
     sent = []
 
     async def receive():
@@ -1417,6 +1432,8 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
         if message["type"] == "http.disconnect":
             if where == "mid-scan":
                 await scanners_started(tmp_path, 1)
+            elif where == "mid-lookup":
+                await settled(looking)
             elif where == "mid-forward":
                 await settled(hang.started)
         return message
@@ -1449,7 +1466,9 @@ async def test_stop_during_an_abandoned_write_sends_the_gone_caller_nothing(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("where", ["mid-body", "mid-scan", "mid-forward"])
+@pytest.mark.parametrize(
+    "where", ["mid-body", "mid-scan", "mid-lookup", "mid-forward"]
+)
 async def test_each_hang_up_counts_once_and_logs_no_error(
     pg_db, monkeypatch, caplog, tmp_path, where
 ):
@@ -1458,16 +1477,21 @@ async def test_each_hang_up_counts_once_and_logs_no_error(
     hang = Hanging()
     body, _, _ = accepted_request()
     scanner = holding(tmp_path) if where == "mid-scan" else None
+    looking = held_lookup(monkeypatch) if where == "mid-lookup" else None
     async with prepared(pg_db, monkeypatch, hang, scanner=scanner) as (app, token):
         async with served(app, grace=1) as server:
             for count in (1, 2):
                 hang.started.clear()
+                if looking:
+                    looking.clear()
                 if where == "mid-body":
                     _, writer = await open_raw(server.port, token, len(body), body[:10])
                 else:
                     _, writer = await open_raw(server.port, token, len(body), body)
                     if where == "mid-scan":
                         await scanners_started(tmp_path, count)
+                    elif where == "mid-lookup":
+                        await settled(looking)
                     else:
                         await settled(hang.started)
                 await hang_up(writer)
@@ -1625,6 +1649,206 @@ async def ask(server, token, body):
     status, _, answer = await read_answer(reader)
     await hang_up(writer)
     return status, json.loads(answer)
+
+
+@pytest.mark.anyio
+async def test_reuse_returns_recorded_answer_without_upstream_or_spend(
+    pg_db, monkeypatch
+):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with running(pg_db, monkeypatch, handler) as (client, token):
+        headers = {"host": "jev.test", "authorization": "Bearer " + token}
+        first = await client.post("/v1/systemone", content=request(), headers=headers)
+        second = await client.post("/v1/systemone", content=request(), headers=headers)
+
+    assert (first.status_code, second.status_code, len(calls)) == (200, 200, 1)
+    assert second.headers["x-jev-reused-from"] == first.headers["x-jev-record-id"]
+    assert second.headers["x-jev-record-id"] != first.headers["x-jev-record-id"]
+    assert "x-typesafe-request-id" not in second.headers
+    assert second.json()["usage"] == {"input_tokens": 0, "output_tokens": 0}
+
+
+@pytest.mark.anyio
+async def test_fresh_request_bypasses_recorded_answer(pg_db, monkeypatch):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with running(pg_db, monkeypatch, handler) as (client, token):
+        headers = {"host": "jev.test", "authorization": "Bearer " + token}
+        first = await client.post("/v1/systemone", content=request(), headers=headers)
+        fresh = await client.post(
+            "/v1/systemone", content=request(), headers=headers | {"X-Jev-Fresh": "1"}
+        )
+
+    assert (first.status_code, fresh.status_code, len(calls)) == (200, 200, 2)
+    assert "x-jev-reused-from" not in fresh.headers
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("failure", "deadline", "expected_status", "expected_outcome", "expected_error"),
+    [
+        ("raise", None, 503, "error", "reuse lookup"),
+        ("hang", None, 503, "error", "reuse lookup"),
+        ("hang", "2", 504, "timed_out", "deadline"),
+    ],
+)
+async def test_lookup_failure_never_sends_upstream(
+    pg_db,
+    monkeypatch,
+    capsys,
+    failure,
+    deadline,
+    expected_status,
+    expected_outcome,
+    expected_error,
+):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async def broken_lookup(conn, key):
+        if failure == "raise":
+            raise RuntimeError("database read failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", broken_lookup)
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        status, answer = await call(server, token, deadline)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (status, row[2], row[7], calls, attempts) == (
+        expected_status,
+        expected_outcome,
+        expected_error,
+        [],
+        [],
+    )
+    assert row[3] is not None
+    assert answer["error"] == ("waited too long" if deadline else "reuse lookup")
+    if failure == "raise":
+        assert "RuntimeError" in capsys.readouterr().err
+
+
+async def held_at_the_lookup(started, sent):
+    """Wait for the request to reach the lookup; it must not have been sent."""
+    async with asyncio.timeout(3):
+        while not (started.is_set() or sent):
+            await asyncio.sleep(0.02)
+    assert sent == []
+
+
+@pytest.mark.anyio
+async def test_leaving_during_lookup_records_scanned_body(pg_db, monkeypatch):
+    started = asyncio.Event()
+    calls = []
+
+    async def waiting_lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", waiting_lookup)
+    async with scanning(
+        pg_db, monkeypatch, lambda req: calls.append(req) or response()
+    ) as (server, token, _):
+        _, writer = await open_with(server, token, request(state=DIRTY))
+        await held_at_the_lookup(started, calls)
+        await hang_up(writer)
+        await stored_rows(pg_db, 1)
+        status, health_body = await health(server.port)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (row[2], row[7], status, health_body["abandoned"], calls, attempts) == (
+        "abandoned",
+        "caller disconnected",
+        200,
+        1,
+        [],
+        [],
+    )
+    assert row[3] is not None and row[5] > 0
+
+
+@pytest.mark.anyio
+async def test_shutdown_during_lookup_records_scanned_body(pg_db, monkeypatch):
+    started = asyncio.Event()
+    calls = []
+
+    async def waiting_lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", waiting_lookup)
+    async with scanning(
+        pg_db, monkeypatch, lambda req: calls.append(req) or response()
+    ) as (server, token, _):
+        reader, writer = await open_with(server, token, request())
+        await held_at_the_lookup(started, calls)
+        server.instance.should_exit = True
+        status, _, body = await read_answer(reader)
+        await hang_up(writer)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (status, json.loads(body)["error"], row[2], row[7], calls, attempts) == (
+        503,
+        "server stopping",
+        "error",
+        "server stopping",
+        [],
+        [],
+    )
+    assert row[3] is not None
+
+
+@pytest.mark.anyio
+async def test_deadline_expiring_during_completed_lookup_wins(pg_db, monkeypatch):
+    t = Time()
+
+    async def late_lookup(conn, key):
+        t.now += 40
+        return None
+
+    monkeypatch.setattr(decisions, "find_reusable", late_lookup)
+    async with timed(pg_db, monkeypatch, lambda req: response(), t) as (server, token):
+        status, answer = await call(server, token, "30")
+    (row,) = await rows(pg_db)
+    assert (status, answer.get("error"), row[2], row[7]) == (
+        504,
+        "waited too long",
+        "timed_out",
+        "deadline",
+    )
+    assert row[3] is not None
+
+
+@pytest.mark.anyio
+async def test_deadline_expired_after_scan_prevents_reuse(pg_db, monkeypatch):
+    t = Time()
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with timed(pg_db, monkeypatch, handler, t) as (server, token):
+        first_status, _ = await call(server, token)
+        advancing_scan(monkeypatch, t, 60)
+        second_status, answer = await call(server, token, "30")
+    assert first_status == 200
+    assert second_status == 504
+    assert answer["error"] == "waited too long"
+    assert len(calls) == 1
+    assert (await rows(pg_db))[-1][2] == "timed_out"
 
 
 async def assert_no_questions(pg_db, record_id):
@@ -2165,7 +2389,8 @@ async def test_each_request_has_its_own_attempts(pg_db, monkeypatch):
     ):
         async with served(app, grace=1) as server:
             statuses = []
-            for _ in range(2):
+            for number in range(2):
+                body = request(state={"diff": f"attempts-{number}"})
                 reader, writer = await open_raw(server.port, token, len(body), body)
                 statuses.append((await read_answer(reader))[0])
                 await hang_up(writer)
@@ -2354,8 +2579,12 @@ async def test_deadline_1_header_values(pg_db, monkeypatch):
     seen, t = Seen(), Time()
     async with timed(pg_db, monkeypatch, seen, t) as (server, token):
         for good in ("25", "3600"):
-            assert (await call(server, token, good))[0] == 200, good
-        assert (await call(server, token, "1"))[0] != 422
+            assert (
+                await call(server, token, good, body=request(state={"diff": good}))
+            )[0] == 200, good
+        assert (await call(server, token, "1", body=request(state={"diff": "one"})))[
+            0
+        ] != 422
         sent = len(seen)
         bad = ["0", "3601", "025", "+5", "2.5", "2 5", "9" * 5000, ""]
         cases = [[(DEADLINE, value)] for value in bad]
@@ -2368,7 +2597,13 @@ async def test_deadline_1_header_values(pg_db, monkeypatch):
             assert (row[2], row[6]) == ("refused", '[{"reason":"deadline"}]')
         assert len(seen) == sent
         cutoffs = json.dumps({"sec": [0.8, 0.2]})
-        got = await call(server, token, "25", headers=[("x-jev-cutoffs", cutoffs)])
+        got = await call(
+            server,
+            token,
+            "25",
+            body=request(state={"diff": "cutoffs"}),
+            headers=[("x-jev-cutoffs", cutoffs)],
+        )
         assert got[0] == 200
         row, _ = await newest(pg_db)
         assert (row[2], row[4]) == ("answered", True)
@@ -2504,7 +2739,7 @@ async def test_deadline_4_a_late_close_keeps_the_reply(pg_db, monkeypatch):
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
         status, answer = await call(server, token, "3")
         assert (status, answer) == (200, json.loads(GOOD))
-        got = await call(server, token, "3")
+        got = await call(server, token, "3", body=request(state={"diff": "late-close"}))
         row, attempts = await assert_waited_too_long(pg_db, got, 1)
     assert attempts == [(503, "upstream status 503")]
     assert row[8] == '{"busy":1}'
@@ -2524,9 +2759,17 @@ async def test_deadline_4_a_failed_close_keeps_the_reply(
         return response(status, stream=Closes(body, t, error=error))
 
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
-        assert (await call(server, token, deadline))[0] == 200
+        assert (
+            await call(
+                server, token, deadline, body=request(state={"diff": "first-close"})
+            )
+        )[0] == 200
         assert replies == [503, 200]
-        assert (await call(server, token, deadline))[0] == 200
+        assert (
+            await call(
+                server, token, deadline, body=request(state={"diff": "second-close"})
+            )
+        )[0] == 200
         _, attempts = await newest(pg_db)
     assert attempts == [(503, "upstream status 503"), (200, None)]
     assert type(error).__name__ in capsys.readouterr().err
@@ -2635,11 +2878,14 @@ async def outage(pg_db, monkeypatch):
     """A server whose waits take no time, and a way to make one call at a minute."""
     t, upstream_ = Time(still=True), Upstream()
     async with timed(pg_db, monkeypatch, upstream_, t) as (server, token):
+        calls = 0
 
         async def at(minutes, status=502, body=b"{}"):
+            nonlocal calls
+            calls += 1
             t.now = minutes * 60
             upstream_.status, upstream_.body = status, body
-            await call(server, token)
+            await call(server, token, body=request(state={"diff": f"outage-{calls}"}))
             return await said(server)
 
         async def said(server=server):
@@ -2963,7 +3209,11 @@ async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(pg_db, monke
         return response()
 
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
-        assert (await call(server, token, "30"))[0] == 200
+        assert (
+            await call(
+                server, token, "30", body=request(state={"diff": "first-answer"})
+            )
+        )[0] == 200
 
         real = decisions.write
 
@@ -2972,7 +3222,11 @@ async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(pg_db, monke
             return await real(*args)
 
         monkeypatch.setattr(decisions, "write", slow_write)
-        assert (await call(server, token, "30"))[0] == 200
+        assert (
+            await call(
+                server, token, "30", body=request(state={"diff": "second-answer"})
+            )
+        )[0] == 200
         monkeypatch.setattr(decisions, "write", real)
 
         advancing_scan(monkeypatch, t, 60)
@@ -3106,3 +3360,377 @@ async def test_deadline_8_a_caller_leaving_as_the_loop_gives_up(pg_db, monkeypat
     row, attempts = await newest(pg_db)
     assert (row[2], row[7], sent) == ("abandoned", "caller disconnected", [])
     assert attempts == [(503, "upstream status 503")]
+
+
+# Slice 04c: which answers are reused, and what a reused or cut-off record holds.
+
+CUTOFFS = [("X-Jev-Cutoffs", '{"sec":[0.9,0.1]}')]
+FRESH = [("X-Jev-Fresh", "1")]
+
+
+async def reuse_records(pg_db):
+    async with await role_conn(pg_db, "jev_migrate") as conn:
+        cursor = await conn.execute(
+            "select r.*, (select count(*) from attempts a where a.record_id=r.id)"
+            " as attempted from records r order by r.id"
+        )
+        names = [column.name for column in cursor.description]
+        return [dict(zip(names, row)) for row in await cursor.fetchall()]
+
+
+async def exchange(server, token, body=None, headers=()):
+    reader, writer = await open_with(server, token, body or request(), headers)
+    try:
+        status, got, answer = await read_answer(reader)
+    finally:
+        await hang_up(writer)
+    return status, got, json.loads(answer)
+
+
+def good_reply(without_kind=False, **kind):
+    """The good reply with its Choice's confidence replaced, or left out."""
+    content = json.loads(GOOD)
+    if without_kind:
+        del content["answers"]["kind"]
+    else:
+        del content["answers"]["kind"]["confidence"]
+        content["answers"]["kind"].update(kind)
+    return json.dumps(content).encode()
+
+
+@pytest.mark.anyio
+async def test_a_body_with_a_secret_is_reused_by_its_scanned_key(pg_db, monkeypatch):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        for _ in range(2):
+            status, _, _ = await exchange(server, token, request(state=DIRTY))
+            assert status == 200
+    first, copy = await reuse_records(pg_db)
+    assert len(seen) == 1
+    assert (copy["outcome"], copy["reused_from"]) == ("reused", first["id"])
+    assert copy["body"] == first["body"] == CLEAN_DIRTY
+
+
+@pytest.mark.anyio
+async def test_another_question_set_is_not_reused(pg_db, monkeypatch):
+    other = json.loads(json.dumps(ROUTER))
+    other["sec"]["instructions"] = "Is anything here about security?"
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        for questions in (ROUTER, other):
+            status, _, _ = await exchange(server, token, request(questions=questions))
+            assert status == 200
+    assert len(seen) == 2
+
+
+@pytest.mark.anyio
+async def test_an_error_is_not_reused(pg_db, monkeypatch):
+    replies = [response(401, b"{}"), response()]
+    async with scanning(pg_db, monkeypatch, lambda req: replies.pop(0)) as (
+        server,
+        token,
+        _,
+    ):
+        statuses = [(await exchange(server, token))[0] for _ in range(2)]
+    assert (statuses, replies) == ([502, 200], [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "values", [["yes"], [""], ["1", "1"]], ids=["yes", "empty", "twice"]
+)
+async def test_a_bad_fresh_header_is_refused_unsent(pg_db, monkeypatch, values):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        status, _, answer = await exchange(
+            server, token, headers=[("X-Jev-Fresh", value) for value in values]
+        )
+    assert status == 422
+    assert [each["reason"] for each in answer["refusals"]] == ["fresh"]
+    assert seen == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("purged", [False, True], ids=["kept", "purged"])
+async def test_the_reused_reply_is_the_stored_answer(pg_db, monkeypatch, purged):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        await exchange(server, token)
+        if purged:
+            async with await role_conn(pg_db, "jev_migrate") as conn:
+                await conn.execute(
+                    "update records set body=null, raw_reply=null, purged_at=now()"
+                )
+        status, _, answer = await exchange(server, token)
+    expected = json.loads(GOOD)
+    expected["usage"] = {"input_tokens": 0, "output_tokens": 0}
+    assert (status, answer, len(seen)) == (200, expected, 1)
+    wire.check_reply(json.dumps(answer).encode(), QuestionSet.from_wire(ROUTER))
+
+
+@pytest.mark.anyio
+async def test_a_reused_answer_passes_the_spend_cap(pg_db, monkeypatch):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        await exchange(server, token)
+        async with await role_conn(pg_db, "jev_migrate") as conn:
+            await conn.execute("update spend_days set cost_usd = 5")
+        again = await exchange(server, token)
+        other = await exchange(server, token, request(state={"diff": "another"}))
+    assert (again[0], other[0], len(seen)) == (200, 402, 1)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "confidence",
+    [{}, {"confidence": "high"}, {"confidence": 1.5}, {"confidence": None}],
+    ids=["none", "word", "over", "null"],
+)
+async def test_an_incomplete_reply_is_given_but_not_reused(
+    pg_db, monkeypatch, confidence
+):
+    body, calls = good_reply(**confidence), []
+
+    def handler(req):
+        calls.append(req)
+        return response(body=body)
+
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        got = [await exchange(server, token) for _ in range(2)]
+    assert [(status, answer) for status, _, answer in got] == [
+        (200, json.loads(body))
+    ] * 2
+    assert [row["outcome"] for row in await reuse_records(pg_db)] == ["answered"] * 2
+    assert len(calls) == 2
+
+
+@pytest.mark.anyio
+async def test_an_older_incomplete_record_does_not_stop_reuse(pg_db, monkeypatch):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response(body=good_reply()) if len(calls) == 1 else response()
+
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        for _ in range(3):
+            assert (await exchange(server, token))[0] == 200
+    found = await reuse_records(pg_db)
+    assert [row["reused_from"] for row in found] == [None, None, found[1]["id"]]
+    assert len(calls) == 2
+
+
+@pytest.mark.anyio
+async def test_a_set_of_only_nouls_is_reused(pg_db, monkeypatch):
+    nouls = {name: each for name, each in ROUTER.items() if name != "kind"}
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response(body=good_reply(without_kind=True))
+
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        for _ in range(2):
+            status, _, _ = await exchange(server, token, request(questions=nouls))
+            assert status == 200
+    assert len(calls) == 1
+
+
+@pytest.mark.anyio
+async def test_the_first_answer_stays_the_one_reused(pg_db, monkeypatch):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        for headers in ((), FRESH, (), ()):
+            assert (await exchange(server, token, headers=headers))[0] == 200
+    found = await reuse_records(pg_db)
+    first = found[0]["id"]
+    assert [row["reused_from"] for row in found] == [None, None, first, first]
+    assert len(seen) == 2
+
+
+@pytest.mark.anyio
+async def test_a_reused_record_belongs_to_its_own_caller(pg_db, monkeypatch):
+    seen = Seen()
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        async with await role_conn(pg_db, "jev_migrate") as conn:
+            other = await callers.add(conn, "tool-two")
+        await exchange(server, token, request(state=DIRTY))
+        status, got, _ = await exchange(server, other, request(state=DIRTY), CUTOFFS)
+        async with await role_conn(pg_db, "jev_runtime") as conn:
+            decided = await decisions.record_decision(
+                conn, int(got["x-jev-record-id"]), "tool-two", "go"
+            )
+    first, copy = await reuse_records(pg_db)
+    assert (status, decided, len(seen)) == (200, True, 1)
+    assert int(got["x-jev-record-id"]) == copy["id"]
+    assert (copy["caller"], copy["outcome"]) == ("tool-two", "reused")
+    assert copy["replacements"] == first["replacements"] > 0
+    assert (copy["cutoffs_named"], first["cutoffs_named"]) == (True, False)
+    assert copy["cutoffs"]["sec"] == [0.9, 0.1]
+    assert copy["model_answered"] == first["model_answered"] == pin.MODEL
+    assert copy["answers"] == first["answers"]
+    assert copy["set_version"] == first["set_version"]
+
+
+@pytest.mark.anyio
+async def test_an_outage_does_not_stop_reuse(pg_db, monkeypatch):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response() if len(calls) == 1 else response(401, b"{}")
+
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        await exchange(server, token)
+        down = await exchange(server, token, request(state={"diff": "another"}))
+        before = await health(server.port)
+        again = await exchange(server, token)
+        after = await health(server.port)
+    assert (down[0], again[0], len(calls)) == (502, 200, 2)
+    assert before == after
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cause", "outcome", "error", "status", "logged"),
+    [
+        ("raise", "error", "reuse lookup", 503, "RuntimeError"),
+        ("hang", "error", "reuse lookup", 503, "TimeoutError"),
+        ("deadline", "timed_out", "deadline", 504, None),
+        ("leave", "abandoned", "caller disconnected", None, None),
+        ("stop", "error", "server stopping", 503, None),
+    ],
+)
+async def test_a_cut_lookup_keeps_the_scanned_request(
+    pg_db, monkeypatch, capsys, cause, outcome, error, status, logged
+):
+    started, seen = asyncio.Event(), Seen()
+    real = decisions.find_reusable
+    working = False
+
+    async def lookup(conn, key):
+        if working:
+            return await real(conn, key)
+        started.set()
+        if cause == "raise":
+            raise RuntimeError("database read failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", lookup)
+    headers = [*CUTOFFS]
+    if cause == "deadline":
+        headers.append((DEADLINE, "2"))
+    async with scanning(pg_db, monkeypatch, seen) as (server, token, _):
+        reader, writer = await open_with(server, token, request(state=DIRTY), headers)
+        await held_at_the_lookup(started, seen)
+        if cause == "leave":
+            await hang_up(writer)
+            # Well before the lookup's own 5 s limit.
+            await asyncio.wait_for(stored_rows(pg_db, 1), 3)
+        else:
+            if cause == "stop":
+                server.instance.should_exit = True
+            # A 2 s deadline ends the lookup before its own 5 s limit does.
+            got, _, _ = await asyncio.wait_for(
+                read_answer(reader), 4 if cause == "deadline" else 8
+            )
+            await hang_up(writer)
+            assert got == status
+        (row,) = await reuse_records(pg_db)
+        said = capsys.readouterr().err
+        if cause != "stop":
+            working = True
+            after = await exchange(server, token)
+            assert after[0] == 200
+    assert (row["outcome"], row["error"], row["attempted"]) == (outcome, error, 0)
+    assert (row["body"], row["replacements"] > 0) == (CLEAN_DIRTY, True)
+    assert (row["model_sent"], row["cutoffs_named"]) == (pin.MODEL, True)
+    assert row["set_version"] == QuestionSet.from_wire(ROUTER).version
+    assert row["cutoffs"]["sec"] == [0.9, 0.1]
+    assert len(seen) == (0 if cause == "stop" else 1)
+    if logged:
+        assert f"jev: reuse lookup failed: {logged}\n" in said
+    else:
+        assert "reuse lookup" not in said
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("taken", [30, 40], ids=["reached", "passed"])
+async def test_an_answer_found_after_the_deadline_is_not_used(
+    pg_db, monkeypatch, taken
+):
+    t, seen = Time(), Seen()
+    real = decisions.find_reusable
+    late = False
+
+    async def lookup(conn, key):
+        found = await real(conn, key)
+        if late:
+            t.now += taken
+        return found
+
+    monkeypatch.setattr(decisions, "find_reusable", lookup)
+    async with timed(pg_db, monkeypatch, seen, t) as (server, token):
+        assert (await call(server, token))[0] == 200
+        late = True
+        status, answer = await call(server, token, "30")
+    assert (status, answer.get("error"), len(seen)) == (504, "waited too long", 1)
+    assert (await rows(pg_db))[-1][2] == "timed_out"
+
+
+@pytest.mark.anyio
+async def test_a_reused_answer_neither_ends_nor_starts_an_outage(pg_db, monkeypatch):
+    t, upstream_ = Time(still=True), Upstream()
+    asked = request(state={"diff": "asked before"})
+    async with timed(pg_db, monkeypatch, upstream_, t) as (server, token):
+
+        async def ask_at(minutes, body, status=502):
+            t.now = minutes * 60
+            upstream_.status, upstream_.body = status, b"{}"
+            got, _ = await call(server, token, body=body)
+            _, said = await health(server.port)
+            return got, said["upstream"]
+
+        def another(minutes):
+            return request(state={"diff": f"another at {minutes}"})
+
+        assert await ask_at(0, asked, 200) == (200, "ok")
+        # Reused answers every five minutes don't begin a streak of failures.
+        for minutes in (0, 5, 10):
+            assert await ask_at(minutes, asked) == (200, "ok"), minutes
+        assert await ask_at(15, another(15)) == (502, "ok")
+
+        for minutes in (20, 25):
+            assert await ask_at(minutes, another(minutes)) == (502, "ok")
+        assert await ask_at(30, another(30)) == (502, failing(15))
+        # Nor does one end the outage that real failures have reported.
+        assert await ask_at(31, asked) == (200, failing(15))
+
+
+@pytest.mark.anyio
+async def test_a_reused_answer_does_not_wait_for_a_place(pg_db, monkeypatch):
+    held, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def handler(req):
+        calls.append(req)
+        if len(calls) > 1:
+            held.set()
+            await release.wait()
+        return response()
+
+    async with (
+        prepared(pg_db, monkeypatch, handler, settings={"in_flight": 1}) as (app, token),
+        served(app, grace=1) as server,
+    ):
+        assert (await call(server, token))[0] == 200
+        other = request(state={"diff": "holds the only place"})
+        holding_reader, holding_writer = await open_with(server, token, other)
+        await asyncio.wait_for(held.wait(), 8)
+        again = asyncio.create_task(call(server, token))
+        done, _ = await asyncio.wait({again}, timeout=8)
+        release.set()
+        status, _ = await again
+        assert (await read_answer(holding_reader))[0] == 200
+        await hang_up(holding_writer)
+    assert (bool(done), status, len(calls)) == (True, 200, 2)

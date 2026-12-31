@@ -198,7 +198,7 @@
   reason: D13. connect_timeout 11 instead of 10 changes only how long a hung database is waited for; no test can tell 10 from 11 without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_14
   reason: D13. Dropping the timeout argument changes only how long a hung database is waited for when PGCONNECT_TIMEOUT is unset; when it is set the argument is already empty.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_149
+- mutant: jev_decision_layer.server.x_make_app__mutmut_153
   reason: D13. HEALTH_TIMEOUT 5 changes only how long /healthz waits on a hung database; no test can tell it from no limit without waiting that long.
 - mutant: jev_decision_layer.server.x__connect__mutmut_11
   reason: Equivalent. Each connection runs either one read (the caller lookup, select 1) or decisions.write, which opens its own transaction block, and the connection's context commits on exit before any reply is sent, so autocommit off leaves every committed row and every reply the same.
@@ -210,9 +210,9 @@
   reason: Equivalent. psycopg's AsyncConnection.connect takes conninfo="" by default, so leaving the empty conninfo out connects from the same environment.
 - mutant: jev_decision_layer.server.x__json__mutmut_12
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 encode the same bytes.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_188
+- mutant: jev_decision_layer.server.x_make_app__mutmut_192
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_260
+- mutant: jev_decision_layer.server.x_make_app__mutmut_264
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 decode the same text.
 - mutant: jev_decision_layer.server.x__respond__mutmut_43
   reason: Equivalent. Python codec names are case-insensitive, so LATIN-1 and latin-1 encode the same bytes.
@@ -226,21 +226,21 @@
   reason: Equivalent. Python codec names are case-insensitive, so UTF-8 and utf-8 accept and refuse the same text.
 - mutant: jev_decision_layer.server.x__json__mutmut_3
   reason: Equivalent. json.dumps tests ensure_ascii for truth, and None is false like False, so the bytes are the same.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_152
+- mutant: jev_decision_layer.server.x_make_app__mutmut_156
   reason: Equivalent. SQL keywords are case-insensitive, so SELECT 1 and select 1 run the same query.
 - mutant: jev_decision_layer.server.x__number__mutmut_10
   reason: Equivalent. Stripping X as well as 0 differs only for a JEV_PORT or JEV_GRACE_SECONDS value containing X, and the decimal check refuses any such value before digits is used.
 - mutant: jev_decision_layer.server.x__number__mutmut_21
   reason: Equivalent. A six-digit value with its leading zeros stripped is at least 100000, which both range checks refuse either way, 1 to 65535 for JEV_PORT and 1 to 15 for JEV_GRACE_SECONDS.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_349
+- mutant: jev_decision_layer.server.x_make_app__mutmut_354
   reason: Equivalent on the served path. Stripping X as well as 0 differs only for a content-length holding X, and h11 under uvicorn (D1) refuses any content-length that is not all digits before the app sees it.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_425
+- mutant: jev_decision_layer.server.x_make_app__mutmut_430
   reason: Equivalent. ASGI makes more_body default to False; a default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_427
+- mutant: jev_decision_layer.server.x_make_app__mutmut_432
   reason: Equivalent. ASGI makes more_body default to False; dict.get's default of None is false the same way, so the loop ends on the same message.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_114
+- mutant: jev_decision_layer.server.x_make_app__mutmut_118
   reason: Equivalent. Discarding None leaves each finished request task in the set the drain waits on, and asyncio.wait returns at once for tasks already done, so the drain ends at the same moment and every reply, record and count is the same; only the set's memory grows.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_325
+- mutant: jev_decision_layer.server.x_make_app__mutmut_330
   reason: Equivalent. left starts as None instead of False and is read only by "if not left", where None is false the same way, so the same callers are answered.
 - mutant: jev_decision_layer.gate.x__post__mutmut_22
   reason: Passing None instead of False for trust_env has the same proxy behavior in the pinned HTTPX version; the environment-proxy behavior test checks the observable outcome.
@@ -378,11 +378,11 @@
   reason: D7. --no-banner changes only what the scanner writes to stderr, which scrub never reads.
 - mutant: jev_decision_layer.scan.x__in_thread__mutmut_6
   reason: The function runs in the pool without the copy of the caller's context. Neither _prepare nor _finish, nor anything they call, reads a context variable, so scrub returns the same result either way.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_83
+- mutant: jev_decision_layer.server.x_make_app__mutmut_87
   reason: Executor.shutdown only tests whether wait is true, so None and False both return without waiting.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_327
+- mutant: jev_decision_layer.server.x_make_app__mutmut_332
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
-- mutant: jev_decision_layer.server.x_make_app__mutmut_328
+- mutant: jev_decision_layer.server.x_make_app__mutmut_333
   reason: "The first value of replacements is never recorded: every record that carries it is built after a finished scan has set it."
 - mutant: jev_decision_layer.scan.x_check_scanner__mutmut_15
   reason: hashlib takes a digest name in either case, so SHA256 and sha256 give the same digest.
@@ -406,11 +406,11 @@
   reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
 - mutant: jev_decision_layer.limits.xǁLimitsǁadmit__mutmut_15
   reason: Equivalent. The value is only compared with today's date, which an empty string never equals, as None never does.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_55
+- mutant: jev_decision_layer.server.x_make_app__mutmut_59
   reason: Equivalent. The first value of record_id is read only when the write task is cancelled before it returns, which happens only as the process ends.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_662
+- mutant: jev_decision_layer.server.x_make_app__mutmut_794
   reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_664
+- mutant: jev_decision_layer.server.x_make_app__mutmut_796
   reason: Equivalent on the served path. This write happens only when a stop cuts the request off, after which the server takes no request that the kept reservation could refuse.
-- mutant: jev_decision_layer.server.x_make_app__mutmut_676
+- mutant: jev_decision_layer.server.x_make_app__mutmut_808
   reason: Equivalent. The request has awaited its record's write by then, so dropping its claim as well counts nothing; without a claim the request has already failed with a fault, and a second error changes neither its answer nor any record.

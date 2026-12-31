@@ -42,7 +42,9 @@ def answered(**kwargs):
     answers = {
         name: NoulAnswer(value["noul"])
         if value["type"] == "noul"
-        else ChoiceAnswer(value["choice"], value["probabilities"])
+        else ChoiceAnswer(
+            value["choice"], value["probabilities"], value.get("confidence")
+        )
         for name, value in content["answers"].items()
     }
     values = dict(
