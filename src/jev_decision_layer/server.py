@@ -58,8 +58,19 @@ class Settings:
         if not host:
             raise SettingsError("JEV_HOST")
         key = os.environ.get("TYPESAFE_API_KEY")
+        key_file = os.environ.get("TYPESAFE_API_KEY_FILE")
+        if key and key_file:
+            raise SettingsError("TYPESAFE_API_KEY_FILE")
+        if key_file:
+            try:
+                key = Path(key_file).read_bytes().decode("ascii")
+            except (OSError, UnicodeError):
+                raise SettingsError("TYPESAFE_API_KEY_FILE") from None
+            if key.endswith("\n"):
+                key = key[:-1]
+        key_name = "TYPESAFE_API_KEY_FILE" if key_file else "TYPESAFE_API_KEY"
         if not key or any(not "!" <= char <= "~" for char in key):
-            raise SettingsError("TYPESAFE_API_KEY")
+            raise SettingsError(key_name)
         port = _number("JEV_PORT", "8470", 1, 65535)
         bind = os.environ.get("JEV_BIND", "127.0.0.1")
         grace = _number("JEV_GRACE_SECONDS", "5", 1, 15)
