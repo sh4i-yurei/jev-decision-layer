@@ -1627,6 +1627,198 @@ async def ask(server, token, body):
     return status, json.loads(answer)
 
 
+@pytest.mark.anyio
+async def test_reuse_returns_recorded_answer_without_upstream_or_spend(
+    pg_db, monkeypatch
+):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with running(pg_db, monkeypatch, handler) as (client, token):
+        headers = {"host": "jev.test", "authorization": "Bearer " + token}
+        first = await client.post("/v1/systemone", content=request(), headers=headers)
+        second = await client.post("/v1/systemone", content=request(), headers=headers)
+
+    assert (first.status_code, second.status_code, len(calls)) == (200, 200, 1)
+    assert second.headers["x-jev-reused-from"] == first.headers["x-jev-record-id"]
+    assert second.headers["x-jev-record-id"] != first.headers["x-jev-record-id"]
+    assert "x-typesafe-request-id" not in second.headers
+    assert second.json()["usage"] == {"input_tokens": 0, "output_tokens": 0}
+
+
+@pytest.mark.anyio
+async def test_fresh_request_bypasses_recorded_answer(pg_db, monkeypatch):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with running(pg_db, monkeypatch, handler) as (client, token):
+        headers = {"host": "jev.test", "authorization": "Bearer " + token}
+        first = await client.post("/v1/systemone", content=request(), headers=headers)
+        fresh = await client.post(
+            "/v1/systemone", content=request(), headers=headers | {"X-Jev-Fresh": "1"}
+        )
+
+    assert (first.status_code, fresh.status_code, len(calls)) == (200, 200, 2)
+    assert "x-jev-reused-from" not in fresh.headers
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("failure", "deadline", "expected_status", "expected_outcome", "expected_error"),
+    [
+        ("raise", None, 503, "error", "reuse lookup"),
+        ("hang", None, 503, "error", "reuse lookup"),
+        ("hang", "2", 504, "timed_out", "deadline"),
+    ],
+)
+async def test_lookup_failure_never_sends_upstream(
+    pg_db,
+    monkeypatch,
+    capsys,
+    failure,
+    deadline,
+    expected_status,
+    expected_outcome,
+    expected_error,
+):
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async def broken_lookup(conn, key):
+        if failure == "raise":
+            raise RuntimeError("database read failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", broken_lookup)
+    async with scanning(pg_db, monkeypatch, handler) as (server, token, _):
+        status, answer = await call(server, token, deadline)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (status, row[2], row[7], calls, attempts) == (
+        expected_status,
+        expected_outcome,
+        expected_error,
+        [],
+        [],
+    )
+    assert row[3] is not None
+    assert answer["error"] == ("waited too long" if deadline else "reuse lookup")
+    if failure == "raise":
+        assert "RuntimeError" in capsys.readouterr().err
+
+
+@pytest.mark.anyio
+async def test_leaving_during_lookup_records_scanned_body(pg_db, monkeypatch):
+    started = asyncio.Event()
+    calls = []
+
+    async def waiting_lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", waiting_lookup)
+    async with scanning(
+        pg_db, monkeypatch, lambda req: calls.append(req) or response()
+    ) as (server, token, _):
+        _, writer = await open_with(server, token, request(state=DIRTY))
+        await asyncio.wait_for(started.wait(), 3)
+        await hang_up(writer)
+        await stored_rows(pg_db, 1)
+        status, health_body = await health(server.port)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (row[2], row[7], status, health_body["abandoned"], calls, attempts) == (
+        "abandoned",
+        "caller disconnected",
+        200,
+        1,
+        [],
+        [],
+    )
+    assert row[3] is not None and row[5] > 0
+
+
+@pytest.mark.anyio
+async def test_shutdown_during_lookup_records_scanned_body(pg_db, monkeypatch):
+    started = asyncio.Event()
+    calls = []
+
+    async def waiting_lookup(conn, key):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(decisions, "find_reusable", waiting_lookup)
+    async with scanning(
+        pg_db, monkeypatch, lambda req: calls.append(req) or response()
+    ) as (server, token, _):
+        reader, writer = await open_with(server, token, request())
+        await asyncio.wait_for(started.wait(), 3)
+        server.instance.should_exit = True
+        status, _, body = await read_answer(reader)
+        await hang_up(writer)
+    (row,) = await rows(pg_db)
+    _, attempts = await record_detail(pg_db, row[0])
+    assert (status, json.loads(body)["error"], row[2], row[7], calls, attempts) == (
+        503,
+        "server stopping",
+        "error",
+        "server stopping",
+        [],
+        [],
+    )
+    assert row[3] is not None
+
+
+@pytest.mark.anyio
+async def test_deadline_expiring_during_completed_lookup_wins(pg_db, monkeypatch):
+    t = Time()
+
+    async def late_lookup(conn, key):
+        t.now += 40
+        return None
+
+    monkeypatch.setattr(decisions, "find_reusable", late_lookup)
+    async with timed(pg_db, monkeypatch, lambda req: response(), t) as (server, token):
+        status, answer = await call(server, token, "30")
+    (row,) = await rows(pg_db)
+    assert (status, answer["error"], row[2], row[7]) == (
+        504,
+        "waited too long",
+        "timed_out",
+        "deadline",
+    )
+    assert row[3] is not None
+
+
+@pytest.mark.anyio
+async def test_deadline_expired_after_scan_prevents_reuse(pg_db, monkeypatch):
+    t = Time()
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return response()
+
+    async with timed(pg_db, monkeypatch, handler, t) as (server, token):
+        first_status, _ = await call(server, token)
+        advancing_scan(monkeypatch, t, 60)
+        second_status, answer = await call(server, token, "30")
+    assert first_status == 200
+    assert second_status == 504
+    assert answer["error"] == "waited too long"
+    assert len(calls) == 1
+    assert (await rows(pg_db))[-1][2] == "timed_out"
+
+
 async def assert_no_questions(pg_db, record_id):
     fields, attempts = await record_detail(pg_db, record_id)
     assert (fields[:2], attempts) == ((None, None), [])
@@ -2165,7 +2357,8 @@ async def test_each_request_has_its_own_attempts(pg_db, monkeypatch):
     ):
         async with served(app, grace=1) as server:
             statuses = []
-            for _ in range(2):
+            for number in range(2):
+                body = request(state={"diff": f"attempts-{number}"})
                 reader, writer = await open_raw(server.port, token, len(body), body)
                 statuses.append((await read_answer(reader))[0])
                 await hang_up(writer)
@@ -2354,8 +2547,12 @@ async def test_deadline_1_header_values(pg_db, monkeypatch):
     seen, t = Seen(), Time()
     async with timed(pg_db, monkeypatch, seen, t) as (server, token):
         for good in ("25", "3600"):
-            assert (await call(server, token, good))[0] == 200, good
-        assert (await call(server, token, "1"))[0] != 422
+            assert (
+                await call(server, token, good, body=request(state={"diff": good}))
+            )[0] == 200, good
+        assert (await call(server, token, "1", body=request(state={"diff": "one"})))[
+            0
+        ] != 422
         sent = len(seen)
         bad = ["0", "3601", "025", "+5", "2.5", "2 5", "9" * 5000, ""]
         cases = [[(DEADLINE, value)] for value in bad]
@@ -2368,7 +2565,13 @@ async def test_deadline_1_header_values(pg_db, monkeypatch):
             assert (row[2], row[6]) == ("refused", '[{"reason":"deadline"}]')
         assert len(seen) == sent
         cutoffs = json.dumps({"sec": [0.8, 0.2]})
-        got = await call(server, token, "25", headers=[("x-jev-cutoffs", cutoffs)])
+        got = await call(
+            server,
+            token,
+            "25",
+            body=request(state={"diff": "cutoffs"}),
+            headers=[("x-jev-cutoffs", cutoffs)],
+        )
         assert got[0] == 200
         row, _ = await newest(pg_db)
         assert (row[2], row[4]) == ("answered", True)
@@ -2504,7 +2707,7 @@ async def test_deadline_4_a_late_close_keeps_the_reply(pg_db, monkeypatch):
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
         status, answer = await call(server, token, "3")
         assert (status, answer) == (200, json.loads(GOOD))
-        got = await call(server, token, "3")
+        got = await call(server, token, "3", body=request(state={"diff": "late-close"}))
         row, attempts = await assert_waited_too_long(pg_db, got, 1)
     assert attempts == [(503, "upstream status 503")]
     assert row[8] == '{"busy":1}'
@@ -2524,9 +2727,17 @@ async def test_deadline_4_a_failed_close_keeps_the_reply(
         return response(status, stream=Closes(body, t, error=error))
 
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
-        assert (await call(server, token, deadline))[0] == 200
+        assert (
+            await call(
+                server, token, deadline, body=request(state={"diff": "first-close"})
+            )
+        )[0] == 200
         assert replies == [503, 200]
-        assert (await call(server, token, deadline))[0] == 200
+        assert (
+            await call(
+                server, token, deadline, body=request(state={"diff": "second-close"})
+            )
+        )[0] == 200
         _, attempts = await newest(pg_db)
     assert attempts == [(503, "upstream status 503"), (200, None)]
     assert type(error).__name__ in capsys.readouterr().err
@@ -2635,11 +2846,14 @@ async def outage(pg_db, monkeypatch):
     """A server whose waits take no time, and a way to make one call at a minute."""
     t, upstream_ = Time(still=True), Upstream()
     async with timed(pg_db, monkeypatch, upstream_, t) as (server, token):
+        calls = 0
 
         async def at(minutes, status=502, body=b"{}"):
+            nonlocal calls
+            calls += 1
             t.now = minutes * 60
             upstream_.status, upstream_.body = status, body
-            await call(server, token)
+            await call(server, token, body=request(state={"diff": f"outage-{calls}"}))
             return await said(server)
 
         async def said(server=server):
@@ -2963,7 +3177,11 @@ async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(pg_db, monke
         return response()
 
     async with timed(pg_db, monkeypatch, handler, t) as (server, token):
-        assert (await call(server, token, "30"))[0] == 200
+        assert (
+            await call(
+                server, token, "30", body=request(state={"diff": "first-answer"})
+            )
+        )[0] == 200
 
         real = decisions.write
 
@@ -2972,7 +3190,11 @@ async def test_deadline_8_a_known_refusal_and_an_arrived_answer_win(pg_db, monke
             return await real(*args)
 
         monkeypatch.setattr(decisions, "write", slow_write)
-        assert (await call(server, token, "30"))[0] == 200
+        assert (
+            await call(
+                server, token, "30", body=request(state={"diff": "second-answer"})
+            )
+        )[0] == 200
         monkeypatch.setattr(decisions, "write", real)
 
         advancing_scan(monkeypatch, t, 60)

@@ -27,6 +27,7 @@ REQUEST_RULES = {
     "model": f"The model must be {pin.MODEL}, the one model this server sends.",
     "too_large": "The request body may be at most 1,048,576 bytes.",
     "deadline": "X-Jev-Deadline-Seconds must be sent at most once, as a whole number from 1 to 3600.",
+    "fresh": "X-Jev-Fresh must be sent at most once, with the value 1.",
 }
 
 _BODY_KEYS = {"state", "model", "questions"}
@@ -40,6 +41,7 @@ def _dump(value: object) -> str:
 class Headers:
     cutoffs: dict | None
     deadline: int | None
+    fresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,7 @@ def check_headers(headers: Iterable[tuple[bytes, bytes]]) -> Headers | Refused:
         b"content-encoding": [],
         b"x-jev-cutoffs": [],
         b"x-jev-deadline-seconds": [],
+        b"x-jev-fresh": [],
     }
     for name, value in headers:
         if name in sent:
@@ -138,7 +141,10 @@ def check_headers(headers: Iterable[tuple[bytes, bytes]]) -> Headers | Refused:
     deadline = _deadline(sent[b"x-jev-deadline-seconds"])
     if isinstance(deadline, Refused):
         return deadline
-    return Headers(cutoffs, deadline)
+    fresh = sent[b"x-jev-fresh"]
+    if fresh and fresh != [b"1"]:
+        return request_refusal(422, "fresh")
+    return Headers(cutoffs, deadline, bool(fresh))
 
 
 def check_body(body: bytes, cutoffs: dict | None) -> Accepted | Refused:

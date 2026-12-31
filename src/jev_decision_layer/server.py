@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from . import callers, decisions, intake, limits, pin, scan, upstream, wire
+from .answers import ChoiceAnswer
 
 
 BODY_LIMIT = 1048576
@@ -189,6 +190,31 @@ async def _respond(send, record, record_id, result):
     if record.outcome == "answered":
         extra.append((b"x-typesafe-request-id", record.request_id.encode("latin-1")))
         return await _answer(send, 200, record.raw_reply.encode("utf-8"), extra)
+    if record.outcome == "reused":
+        extra.append((b"x-jev-reused-from", str(record.reused_from).encode()))
+        answers = {}
+        for name, answer in record.answers.items():
+            if isinstance(answer, ChoiceAnswer):
+                answers[name] = {
+                    "type": "choice",
+                    "choice": answer.choice,
+                    "probabilities": answer.probabilities,
+                    "confidence": answer.confidence,
+                }
+            else:
+                answers[name] = {"type": "noul", "noul": answer.p}
+        return await _answer(
+            send,
+            200,
+            _json(
+                {
+                    "model": record.model_answered,
+                    "answers": answers,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                }
+            ),
+            extra,
+        )
     if record.outcome == "model_retired":
         return await _answer(
             send,
@@ -212,7 +238,11 @@ async def _respond(send, record, record_id, result):
             _json({"error": "spend cap", "record_id": record_id}),
             extra,
         )
-    if record.outcome == "error" and record.error in ("server stopping", "spend read"):
+    if record.outcome == "error" and record.error in (
+        "server stopping",
+        "spend read",
+        "reuse lookup",
+    ):
         return await _answer(
             send,
             503,
@@ -256,6 +286,10 @@ def make_app(
     async def read_spend():
         async with await _connect() as conn:
             return await decisions.spent_today(conn)
+
+    async def read_reusable(key):
+        async with await _connect() as conn:
+            return await decisions.find_reusable(conn, key)
 
     shared = limits.Limits(settings.in_flight, settings.cap, read_spend, clock)
 
@@ -384,8 +418,9 @@ def make_app(
                 ((b"www-authenticate", b"Bearer"),),
             )
 
-        result = scanning = forward = watch = write = claim = None
+        result = scanning = lookup = forward = watch = write = claim = None
         record = deadline_at = None
+        sent = None
         left = False
         replacements = 0
         try:
@@ -466,8 +501,126 @@ def make_app(
                         sent = wire.body_for(scanned.state, result.questions)
                         replacements = scanned.replacements
 
+            if record is None and sent is not None and not checked.fresh:
+                if deadline_at is not None and monotonic() >= deadline_at:
+                    record = decisions.Record(
+                        caller,
+                        "timed_out",
+                        received_at,
+                        result.questions,
+                        result.cutoffs_named,
+                        sent,
+                        replacements=replacements,
+                        model_sent=pin.MODEL,
+                        error="deadline",
+                    )
+                else:
+                    key = decisions.reuse_key(sent, pin.MODEL, result.questions.version)
+                    lookup = asyncio.create_task(read_reusable(key))
+                    until = asyncio.get_running_loop().time() + 5
+                    deadline_until = _loop_time(deadline_at, monotonic)
+                    if deadline_until is not None:
+                        until = min(until, deadline_until)
+                    await _first({lookup, watch}, until)
+                    if watch.done():
+                        left = True
+                        lookup.cancel()
+                        await asyncio.wait([lookup])
+                        abandoned += 1
+                        record = decisions.Record(
+                            caller,
+                            "abandoned",
+                            received_at,
+                            result.questions,
+                            result.cutoffs_named,
+                            sent,
+                            replacements=replacements,
+                            model_sent=pin.MODEL,
+                            error="caller disconnected",
+                        )
+                        write = spawn(record)
+                        await asyncio.shield(write)
+                        return
+                    if not lookup.done():
+                        lookup.cancel()
+                        await asyncio.wait([lookup])
+                        if deadline_at is not None and monotonic() >= deadline_at:
+                            record = decisions.Record(
+                                caller,
+                                "timed_out",
+                                received_at,
+                                result.questions,
+                                result.cutoffs_named,
+                                sent,
+                                replacements=replacements,
+                                model_sent=pin.MODEL,
+                                error="deadline",
+                            )
+                        else:
+                            print(
+                                "jev: reuse lookup failed: TimeoutError",
+                                file=sys.stderr,
+                            )
+                            record = decisions.Record(
+                                caller,
+                                "error",
+                                received_at,
+                                result.questions,
+                                result.cutoffs_named,
+                                sent,
+                                replacements=replacements,
+                                model_sent=pin.MODEL,
+                                error="reuse lookup",
+                            )
+                    else:
+                        try:
+                            source = lookup.result()
+                        except Exception as exc:
+                            print(
+                                f"jev: reuse lookup failed: {type(exc).__name__}",
+                                file=sys.stderr,
+                            )
+                            record = decisions.Record(
+                                caller,
+                                "error",
+                                received_at,
+                                result.questions,
+                                result.cutoffs_named,
+                                sent,
+                                replacements=replacements,
+                                model_sent=pin.MODEL,
+                                error="reuse lookup",
+                            )
+                        else:
+                            if deadline_at is not None and monotonic() >= deadline_at:
+                                record = decisions.Record(
+                                    caller,
+                                    "timed_out",
+                                    received_at,
+                                    result.questions,
+                                    result.cutoffs_named,
+                                    sent,
+                                    replacements=replacements,
+                                    model_sent=pin.MODEL,
+                                    error="deadline",
+                                )
+                            elif source is not None:
+                                record = decisions.Record(
+                                    caller,
+                                    "reused",
+                                    received_at,
+                                    result.questions,
+                                    result.cutoffs_named,
+                                    sent,
+                                    replacements=replacements,
+                                    model_answered=source.model_answered,
+                                    answers=source.answers,
+                                    reused_from=source.id,
+                                )
+
             if record is not None:
-                pass
+                if watch is not None:
+                    watch.cancel()
             elif isinstance(result, intake.Refused):
                 record = decisions.Record(
                     caller, "refused", received_at, refusal=result.record_text()
@@ -535,9 +688,25 @@ def make_app(
                         watch.cancel()
                         scanning.cancel()
                         await asyncio.wait([scanning])
-                    record = decisions.Record(
-                        caller, "error", received_at, error="server stopping"
-                    )
+                    if lookup is not None:
+                        lookup.cancel()
+                        await asyncio.wait([lookup])
+                    if sent is None:
+                        record = decisions.Record(
+                            caller, "error", received_at, error="server stopping"
+                        )
+                    else:
+                        record = decisions.Record(
+                            caller,
+                            "error",
+                            received_at,
+                            result.questions,
+                            result.cutoffs_named,
+                            sent,
+                            replacements=replacements,
+                            model_sent=pin.MODEL,
+                            error="server stopping",
+                        )
                 elif forward.done() and not forward.cancelled():
                     watch.cancel()
                     record = forward.result().to_record(

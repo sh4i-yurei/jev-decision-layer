@@ -12,3 +12,4 @@ class NoulAnswer:
 class ChoiceAnswer:
     choice: str
     probabilities: dict[str, float]
+    confidence: float | None = None

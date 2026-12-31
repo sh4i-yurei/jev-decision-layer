@@ -131,6 +131,9 @@ def check_reply(raw: bytes, questions: QuestionSet) -> Checked:
                     option: float(value)
                     for option, value in answer["probabilities"].items()
                 },
+                float(answer["confidence"])
+                if _valid_number(answer.get("confidence"))
+                else None,
             )
         else:
             checked_answers[name] = NoulAnswer(p=float(answer["noul"]))

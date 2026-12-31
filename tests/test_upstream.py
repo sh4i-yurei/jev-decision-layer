@@ -124,6 +124,7 @@ async def test_answered_path_and_exact_request():
                 "formatting_or_renaming_only": 0.0,
                 "other_or_unknown": 0.04,
             },
+            0.73,
         ),
     }
     assert (result.input_tokens, result.output_tokens, result.cost_usd) == (
@@ -492,6 +493,7 @@ async def test_every_forwarded_outcome_is_storable(pg_db):
                 assert row[8]["kind"] == {
                     "type": "choice",
                     "choice": "behaviour_change",
+                    "confidence": 0.73,
                     "probabilities": {
                         "behaviour_change": 0.78,
                         "tests_only": 0.16,
@@ -559,7 +561,9 @@ async def test_a_503_then_an_answer():
         pytest.param({"retry-after": "0"}, 0.5, id="zero"),
         pytest.param({"retry-after-ms": "0"}, 0.5, id="zero-ms"),
         pytest.param({"retry-after": http_date(10)[:-4]}, 0.5, id="no-zone"),
-        pytest.param({"retry-after": http_date(10)[:-3] + "-0000"}, 0.5, id="minus-zone"),
+        pytest.param(
+            {"retry-after": http_date(10)[:-3] + "-0000"}, 0.5, id="minus-zone"
+        ),
         pytest.param({"retry-after": "Thu, 24 Dec 99999 12:00:10 GMT"}, 0.5, id="year"),
         pytest.param({"retry-after": "\u00b2".encode()}, 0.5, id="superscript"),
         pytest.param({"retry-after-ms": "\u00b2".encode()}, 0.5, id="superscript-ms"),

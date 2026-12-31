@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -84,6 +85,7 @@ EXPECTED_ANSWERS = {
             "formatting_or_renaming_only": 0.0,
             "other_or_unknown": 0.04,
         },
+        0.73,
     ),
 }
 
@@ -93,12 +95,22 @@ EXPECTED_ANSWERS = {
 )
 def test_good_reply_and_ignored_fields(raw):
     checked = check_reply(raw, router_set())
+    expected = dict(EXPECTED_ANSWERS)
+    if raw == without("answers", "kind", "confidence"):
+        expected["kind"] = replace(expected["kind"], confidence=None)
     assert (
         checked.model,
         checked.answers,
         checked.input_tokens,
         checked.output_tokens,
-    ) == ("jev-1.14.0", EXPECTED_ANSWERS, 2279, 103)
+    ) == ("jev-1.14.0", expected, 2279, 103)
+
+
+def test_choice_confidence_is_kept_when_valid():
+    checked = check_reply(GOOD, router_set())
+    assert getattr(checked.answers["kind"], "confidence", None) == 0.73
+    missing = check_reply(without("answers", "kind", "confidence"), router_set())
+    assert getattr(missing.answers["kind"], "confidence", None) is None
 
 
 def invalid_replies():
