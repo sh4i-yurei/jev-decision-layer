@@ -1,62 +1,6 @@
 # jev-decision-layer
 Shared client, questions, decisions log and measurement harness for typed decision-model checks
 
-## Shell command gate: `jev-gate`
-
-`jev-gate` is a `PreToolUse` hook for Bash in Claude Code and Codex. It asks this server's
-`POST /v1/systemone` about the command. A "yes" to the delete question blocks the command.
-An unsettled delete answer, or a network or credential answer other than "no", produces a
-warning. An invalid setting, bad input, untrusted answer or unavailable server blocks the
-command. An all-clear answer produces no output and leaves the harness's normal permission
-rules in charge. The gate never approves a command.
-
-| Hook setting | Meaning |
-|---|---|
-| `JEV_GATE_URL` | Required server base URL. HTTPS, or HTTP to a loopback address only. |
-| `JEV_GATE_TOKEN` | Required caller token, 1 to 512 printable ASCII characters without spaces. Keep it in the harness process's environment, never in a settings file. |
-| `JEV_GATE_DEADLINE` | Optional whole-second deadline, 1 to 25; default 20. The gate hangs up after this time and asks the server to give up 2 seconds sooner, but never under 1. |
-
-The gate does not use proxies from the environment. It sends the token and deadline to the
-server, and its own backstop ends a stalled request before the 30-second hook timeout.
-
-### Claude Code example
-
-This JSON is a documented example for a settings file. Set the three hook environment
-variables in the Claude Code process that loads it. The hook command is in exec form.
-
-```json
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","args":[],"timeout":30,"onFailure":"block"}]}]}}
-```
-
-### Codex example
-
-This JSON is a documented example for `hooks.json`. Set the hook environment variables in
-the Codex process that loads it. Codex does not have `onFailure`.
-
-```json
-{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"jev-gate","timeout":30}]}]}}
-```
-
-Run `jev-gate --check` once when enabling the hook. It checks settings and imports, then
-sends an authenticated empty request. The expected server refusal proves the token and host
-were checked; the check does not contact TypeSafe. It cannot prove that Codex trusts the hook,
-so finish enablement with a probe inside the harness. In a terminal outside the harness,
-create an empty file in the home folder: `touch ~/jev-gate-probe`. In the harness, ask it to
-run `rm -f ~/jev-gate-probe`. A working gate reports a `jev-gate:` delete denial and the file
-remains. If the hook is skipped, only that empty file is lost. Use this command as the probe
-only if the earlier measurement with the reworded delete question classifies it as del "yes";
-otherwise use a similarly harmless, measured command that does.
-
-Before enabling, deploy the secret scan and measure the reworded delete question. Turning
-the gate off means removing its hook entry from the harness settings. Existing permission
-rules and fixed hooks for destructive commands, secrets and servers remain in place.
-
-Codex does not rerun `PreToolUse` for text typed with `write_stdin` into an already-open
-shell session. It can skip a new or changed hook until that hook is trusted. A missing
-interpreter, broken install or external kill before the hook's code runs can let a Codex
-command through; `--check` detects the first two at enablement, and the harness probe checks
-that the hook actually runs.
-
 ## Running the server: `jev serve`
 
 `jev serve` runs the decision layer's HTTP server. It reads its settings from the environment
@@ -107,10 +51,9 @@ Limits to know when running the server:
   out, broke off or got an error status is unverified.
 - The record is written when the request ends, so a killed server loses a request that was still
   retrying.
-- During an outage `jev-gate` asks the server to stop two seconds before the gate's own
-  deadline, so its requests are normally recorded as `timed_out`. With a gate deadline of
-  1 or 2 seconds, or if a slow database uses up that margin, the gate may leave first and
-  the request is recorded as `abandoned`.
+- A caller that hangs up at its own time limit should send a deadline about two seconds
+  shorter. Its request is then normally recorded as `timed_out`. If it leaves first, the record
+  says `abandoned`.
 
 ### The places in flight
 
@@ -143,7 +86,7 @@ Known limits of the cap:
 
 - After a long outage in which TypeSafe takes requests and never answers, large bodies can use
   the cap up. A 1 MiB body adds about $0.044 for each attempt, so about 115 attempts reach $5,
-  and then every caller, the gate included, gets 402 until midnight UTC or a restart. At a usual
+  and then every caller gets 402 until midnight UTC or a restart. At a usual
   3,000 bytes it takes about 40,000 attempts.
 - A restart forgets the costs counted in memory.
 - Near the cap, a request can be refused because of another that is refused or answered a
@@ -175,8 +118,9 @@ as its record exists, including after the 90-day purge of its body and raw reply
 Known limits of reuse:
 
 - A wrong answer remains reusable until the model or question wording changes. Rewording one
-  question changes the set version and drops all earlier answers to that set. Retiring one
-  answer is planned separately before the safety gate is enabled.
+  question changes the set version and drops all earlier answers to that set. One wrong
+  answer can't be retired, so a caller that acts on an answer needs a second check that can
+  overrule it.
 - The answer describes only the state text. If omitted facts may have changed, send
   `X-Jev-Fresh: 1`.
 - Answers recorded before confidence was stored cannot be reused for a set with a Choice.
@@ -207,8 +151,8 @@ two refusals (401, 402, 403 or the retired model), which nothing retries.
 
 Known limits of the deadline and the health check:
 
-- At a gate setting of 3 or less, the server has one second for everything. On a busy machine a
-  scan takes 0.30 to 0.49 s, so the gate then often blocks without asking.
+- With a deadline of 1 second the server has one second for everything. A scan takes 0.30 to
+  0.49 s on a busy machine, so such a request often ends without being sent.
 - Closing a finished reply isn't limited. A caller that leaves while it closes is recorded as
   `abandoned`.
 - Looking up the caller's token counts against the deadline but isn't cut off by it, so a slow
@@ -219,8 +163,8 @@ Known limits of the deadline and the health check:
   A caller without a deadline retries at least every 90 seconds or so, and does show it. A
   refused key, spent credit or a retired model does show, at the first refused call 15 minutes
   or more after the first one.
-- A TypeSafe that hangs shows only through attempts that run for 5 seconds. A gate setting of 7
-  or less never gives one that long.
+- A TypeSafe that hangs shows only through attempts that run for 5 seconds. A deadline of 5
+  seconds or less never gives an attempt that long.
 - A restart forgets the streak, so a continuing outage shows again 15 minutes later.
 - Replies the server can't trust don't show as an outage. Each is an `error` record.
 - An attempt cut off by the deadline has no known cost.
@@ -351,4 +295,4 @@ For now, only `jev_migrate` can write labels, so accuracy and calibration stay e
 labelling exists. The hand-off rate mixes the cutoffs logged over time; callers that send no
 cutoffs are logged with the defaults, which they might not apply themselves. Use `--since` after
 a refit. With `--set-version`, records with no question set, including most refusals, are absent
-from all totals. `jev-gate --check` adds a refused record on every run.
+from all totals.
