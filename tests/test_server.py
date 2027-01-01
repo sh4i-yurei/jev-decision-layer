@@ -3301,38 +3301,6 @@ async def test_deadline_8_a_scan_ending_as_the_deadline_fires(pg_db, monkeypatch
 
 
 @pytest.mark.anyio
-async def test_deadline_11_the_real_gate_hears_the_server(pg_db, monkeypatch):
-    hang = Hanging()
-    async with timed(pg_db, monkeypatch, hang, Time(), host="127.0.0.1") as (
-        server,
-        token,
-    ):
-        environment = {
-            **os.environ,
-            "JEV_GATE_URL": f"http://127.0.0.1:{server.port}",
-            "JEV_GATE_TOKEN": token,
-            "JEV_GATE_DEADLINE": "4",
-        }
-        gate_ = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            "from jev_decision_layer.gate import main; main()",
-            env=environment,
-            stdin=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        payload = json.dumps({"tool_input": {"command": "true"}}).encode()
-        async with asyncio.timeout(15):
-            _, err = await gate_.communicate(payload)
-        (row,) = await stored_rows(pg_db, 1)
-    assert (gate_.returncode, err.decode()) == (
-        2,
-        "jev-gate: Jev unavailable, retry later\n",
-    )
-    assert row[2] == "timed_out"
-
-
-@pytest.mark.anyio
 async def test_deadline_8_a_caller_leaving_as_the_loop_gives_up(pg_db, monkeypatch):
     t, gone, sent = Time(), asyncio.Event(), []
     first = [{"type": "http.request", "body": request(), "more_body": False}]

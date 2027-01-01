@@ -12,6 +12,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from importlib.metadata import distribution
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,6 +56,15 @@ def cli_env(monkeypatch, pg_db):
 
 async def run(argv):
     return await anyio.to_thread.run_sync(command, argv)
+
+
+def test_the_package_installs_one_command():
+    scripts = distribution("jev-decision-layer").entry_points.select(
+        group="console_scripts"
+    )
+    assert {script.name: script.value for script in scripts} == {
+        "jev": "jev_decision_layer.cli:main"
+    }
 
 
 def output(capsys, expected_out, expected_err=""):
