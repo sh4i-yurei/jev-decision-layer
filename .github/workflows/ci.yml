@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   python:
-    uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@7fc3405fc4a917bfcc75e5715aa3e2415c784230
+    uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@4d8546e3ecb14624a65385fccef590faf427e6f9
     with:
       caller_workflow: .github/workflows/ci.yml
       caller_job: python
